@@ -71,6 +71,13 @@ if (!fs.existsSync(pkgPath)) {
       `package.json dependencies must still include "${requiredDep}".`
     );
   }
+
+  const esbuildRange = devDeps['esbuild'];
+  check(
+    typeof esbuildRange === 'string' &&
+      (esbuildRange.startsWith('^0.27') || esbuildRange.startsWith('^0.28')),
+    `package.json devDependencies.esbuild must start with "^0.27" or "^0.28" to satisfy vite's peer range. Found: ${esbuildRange}`
+  );
 }
 
 // 3 & 4. Check .github/workflows/build-apk.yml
