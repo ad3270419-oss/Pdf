@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { ToolId } from '../data/toolsCatalog';
-import { triggerBlobDownload } from '../utils/image/imageUtils';
+import { saveFile } from '../utils/nativeSave';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -205,20 +205,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       forceDownload?: boolean;
     }) => {
       hapticTap();
-      if (forceDownload || settings.autoDownload) {
-        triggerBlobDownload(blob, filename);
-      }
-      const entry: HistoryEntry = {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        toolId,
-        toolTitle,
-        category,
-        filename,
-        sizeBytes: blob.size,
-        timestamp: Date.now(),
+      const appendHistoryAndToast = () => {
+        const entry: HistoryEntry = {
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          toolId,
+          toolTitle,
+          category,
+          filename,
+          sizeBytes: blob.size,
+          timestamp: Date.now(),
+        };
+        setHistory((prev) => [entry, ...prev].slice(0, settings.historyLimit));
+        showToast(`Saved ${filename}`);
       };
-      setHistory((prev) => [entry, ...prev].slice(0, settings.historyLimit));
-      showToast(`Saved ${filename}`);
+
+      if (forceDownload || settings.autoDownload) {
+        void saveFile(blob, filename, blob.type || undefined)
+          .then((result) => {
+            if (result.ok) {
+              appendHistoryAndToast();
+            } else if (result.method === 'error') {
+              showToast(result.message || 'Unable to save file.');
+            }
+          })
+          .catch((err) => {
+            const message =
+              err instanceof Error && err.message ? err.message : 'Unable to save file.';
+            showToast(message);
+          });
+      } else {
+        appendHistoryAndToast();
+      }
     },
     [hapticTap, settings.autoDownload, settings.historyLimit, showToast]
   );

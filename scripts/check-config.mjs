@@ -65,6 +65,22 @@ if (!fs.existsSync(pkgPath)) {
     );
   }
 
+  const fsVer = deps['@capacitor/filesystem'];
+  const shareVer = deps['@capacitor/share'];
+  check(Boolean(fsVer), 'package.json dependencies must include @capacitor/filesystem.');
+  check(Boolean(shareVer), 'package.json dependencies must include @capacitor/share.');
+  if (coreVer && fsVer && shareVer) {
+    check(
+      exactSemver.test(fsVer) && exactSemver.test(shareVer),
+      `Capacitor plugins must use exact pinned versions (no ^ or ~). Found filesystem=${fsVer}, share=${shareVer}.`
+    );
+    const coreMajor = coreVer.split('.')[0];
+    check(
+      fsVer.split('.')[0] === coreMajor && shareVer.split('.')[0] === coreMajor,
+      `Capacitor plugins must match @capacitor/core major version (${coreMajor}.x). Found core=${coreVer}, filesystem=${fsVer}, share=${shareVer}.`
+    );
+  }
+
   for (const requiredDep of ['react', 'pdf-lib', 'jszip']) {
     check(
       Boolean(deps[requiredDep]),
