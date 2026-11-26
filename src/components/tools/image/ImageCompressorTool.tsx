@@ -1,0 +1,183 @@
+import React, { useState, useEffect } from 'react';
+import { Upload, Download, Sparkles } from 'lucide-react';
+import {
+  LoadedImageInfo,
+  loadImageFile,
+  compressImageToTargetKb,
+  formatBytes,
+} from '../../../utils/image/imageUtils';
+import { useAppContext } from '../../../context/AppContext';
+
+const TARGET_PRESETS = [50, 100, 200, 500];
+
+export default function ImageCompressorTool() {
+  const { recordExport, hapticTap } = useAppContext();
+
+  const [sourceInfo, setSourceInfo] = useState<LoadedImageInfo | null>(null);
+  const [targetKb, setTargetKb] = useState<number>(100);
+  const [result, setResult] = useState<{
+    blob: Blob;
+    qualityUsed: number;
+    width: number;
+    height: number;
+    previewUrl: string;
+  } | null>(null);
+
+  const loadSamplePhoto = () => {
+    hapticTap();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 860;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 1280, 860);
+    grad.addColorStop(0, '#0F172A');
+    grad.addColorStop(0.5, '#0F766E');
+    grad.addColorStop(1, '#F43F5E');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1280, 860);
+    for (let i = 0; i < 140; i++) {
+      ctx.fillStyle = `rgba(255,255,255,${(i % 6) * 0.03 + 0.04})`;
+      ctx.beginPath();
+      ctx.arc((i * 97) % 1280, (i * 67) % 860, (i % 5) * 18 + 12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    canvas.toBlob(
+      async (blob) => {
+        if (!blob) return;
+        const file = new File([blob], 'HighRes_Photo.jpg', { type: 'image/jpeg' });
+        setSourceInfo(await loadImageFile(file));
+      },
+      'image/jpeg',
+      0.98
+    );
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSourceInfo(await loadImageFile(file));
+  };
+
+  useEffect(() => {
+    if (!sourceInfo) return;
+    let cancelled = false;
+    compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg').then((res) => {
+      if (cancelled) return;
+      const previewUrl = URL.createObjectURL(res.blob);
+      setResult((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return { ...res, previewUrl };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceInfo, targetKb]);
+
+  const handleDownload = () => {
+    if (!result || !sourceInfo) return;
+    const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
+    recordExport({
+      blob: result.blob,
+      filename: `${base}_${targetKb}KB.jpg`,
+      toolId: 'img-compressor',
+      toolTitle: 'Target Compressor',
+      category: 'image',
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
+        <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 hover:border-[#F43F5E] transition-colors cursor-pointer bg-slate-50/50 dark:bg-[#0B0D12]/50 text-center">
+          <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />
+          <span className="text-sm font-bold text-slate-900 dark:text-white truncate max-w-full">
+            {sourceInfo ? sourceInfo.file.name : 'Choose Image'}
+          </span>
+          <span className="text-xs text-slate-400 mt-0.5 tabular-nums">
+            {sourceInfo ? `Original ${formatBytes(sourceInfo.sizeBytes)}` : 'Compress under target KB'}
+          </span>
+          <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+        </label>
+
+        {!sourceInfo && (
+          <button
+            type="button"
+            onClick={loadSamplePhoto}
+            className="w-full py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800/70 text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#F43F5E]" />
+            Try Sample Photo
+          </button>
+        )}
+      </div>
+
+      <div className="bg-white dark:bg-[#141720] rounded-[26px] p-5 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-4">
+        <div className="grid grid-cols-4 gap-2">
+          {TARGET_PRESETS.map((kb) => (
+            <button
+              key={kb}
+              type="button"
+              onClick={() => setTargetKb(kb)}
+              className={`min-h-[42px] rounded-2xl text-xs font-bold tabular-nums cursor-pointer ${
+                targetKb === kb
+                  ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              &lt;{kb}KB
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-xs font-bold text-slate-500">Limit</span>
+          <input
+            type="range"
+            min={15}
+            max={600}
+            step={5}
+            value={targetKb}
+            onChange={(e) => setTargetKb(Number(e.target.value))}
+            className="flex-1 accent-[#F43F5E] cursor-pointer"
+          />
+          <span className="text-xs font-mono font-bold tabular-nums w-14 text-right">
+            {targetKb} KB
+          </span>
+        </div>
+
+        {sourceInfo && result && (
+          <>
+            <div className="flex items-center justify-between text-xs font-mono bg-slate-50 dark:bg-[#0B0D12] px-4 py-3 rounded-2xl tabular-nums">
+              <span className="text-slate-500">{formatBytes(sourceInfo.sizeBytes)}</span>
+              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                → {formatBytes(result.blob.size)}
+              </span>
+              <span className="text-slate-400">
+                {result.width}×{result.height}
+              </span>
+            </div>
+
+            <div className="rounded-2xl overflow-hidden bg-slate-100 dark:bg-[#0B0D12] max-h-52 flex items-center justify-center p-2">
+              <img
+                src={result.previewUrl}
+                alt="Compressed output"
+                referrerPolicy="no-referrer"
+                className="max-h-48 w-auto object-contain rounded-xl"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
+            >
+              <Download className="w-4 h-4" />
+              Save ({formatBytes(result.blob.size)})
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
