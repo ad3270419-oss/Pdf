@@ -36,6 +36,7 @@ import BulkRenameTool from './tools/image/BulkRenameTool';
 import AudioTrimmerTool from './tools/audio/AudioTrimmerTool';
 import AudioMergerTool from './tools/audio/AudioMergerTool';
 import TextToPdfTool from './tools/pdf/TextToPdfTool';
+import ImageToPdfTool from './tools/pdf/ImageToPdfTool';
 import PdfSuiteTool, { PdfToolId } from './tools/pdf/PdfSuiteTool';
 
 type ActiveTab = 'home' | 'tools' | 'history' | 'settings';
@@ -138,6 +139,8 @@ export default function AndroidView() {
         return <AudioMergerTool />;
       case 'pdf-text-to-pdf':
         return <TextToPdfTool />;
+      case 'image-to-pdf':
+        return <ImageToPdfTool />;
       default:
         return (
           <PdfSuiteTool

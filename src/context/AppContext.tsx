@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { ToolId } from '../data/toolsCatalog';
-import { saveFile } from '../utils/nativeSave';
+import { SaveFileResult, saveFile } from '../utils/nativeSave';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -28,6 +28,15 @@ interface ToastMessage {
   text: string;
 }
 
+interface ExportParams {
+  blob: Blob;
+  filename: string;
+  toolId: ToolId;
+  toolTitle: string;
+  category: 'pdf' | 'image' | 'audio';
+  forceDownload?: boolean;
+}
+
 interface AppContextValue {
   settings: AppSettings;
   updateSettings: (partial: Partial<AppSettings>) => void;
@@ -37,14 +46,8 @@ interface AppContextValue {
   hapticTap: () => void;
   isDarkEffective: boolean;
   toggleQuickTheme: () => void;
-  recordExport: (params: {
-    blob: Blob;
-    filename: string;
-    toolId: ToolId;
-    toolTitle: string;
-    category: 'pdf' | 'image' | 'audio';
-    forceDownload?: boolean;
-  }) => void;
+  recordExport: (params: ExportParams) => void;
+  saveAndRecordExport: (params: ExportParams) => Promise<SaveFileResult>;
   toast: ToastMessage | null;
 }
 
@@ -188,56 +191,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [hapticTap]
   );
 
-  const recordExport = useCallback(
-    ({
+  const saveAndRecordExport = useCallback(
+    async ({
       blob,
       filename,
       toolId,
       toolTitle,
       category,
       forceDownload = true,
-    }: {
-      blob: Blob;
-      filename: string;
-      toolId: ToolId;
-      toolTitle: string;
-      category: 'pdf' | 'image' | 'audio';
-      forceDownload?: boolean;
-    }) => {
+    }: ExportParams): Promise<SaveFileResult> => {
       hapticTap();
-      const appendHistoryAndToast = () => {
+      const appendHistoryAndToast = (savedName: string, savedPath?: string) => {
         const entry: HistoryEntry = {
           id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           toolId,
           toolTitle,
           category,
-          filename,
+          filename: savedName,
           sizeBytes: blob.size,
           timestamp: Date.now(),
         };
         setHistory((prev) => [entry, ...prev].slice(0, settings.historyLimit));
-        showToast(`Saved ${filename}`);
+        showToast(savedPath ? `Saved to ${savedPath}` : `Saved ${savedName}`);
       };
 
       if (forceDownload || settings.autoDownload) {
-        void saveFile(blob, filename, blob.type || undefined)
-          .then((result) => {
-            if (result.ok) {
-              appendHistoryAndToast();
-            } else if (result.method === 'error') {
-              showToast(result.message || 'Unable to save file.');
-            }
-          })
-          .catch((err) => {
-            const message =
-              err instanceof Error && err.message ? err.message : 'Unable to save file.';
-            showToast(message);
-          });
-      } else {
-        appendHistoryAndToast();
+        try {
+          const result = await saveFile(blob, filename, blob.type || undefined);
+          if (result.ok) {
+            appendHistoryAndToast(result.filename || filename, result.savedPath);
+          } else if (result.method === 'error') {
+            showToast(result.message || 'Unable to save file.');
+          }
+          return result;
+        } catch (err) {
+          const message =
+            err instanceof Error && err.message ? err.message : 'Unable to save file.';
+          showToast(message);
+          return { ok: false, method: 'error', message };
+        }
       }
+
+      appendHistoryAndToast(filename);
+      return { ok: true, method: 'web-download', filename };
     },
     [hapticTap, settings.autoDownload, settings.historyLimit, showToast]
+  );
+
+  const recordExport = useCallback(
+    (params: ExportParams) => {
+      void saveAndRecordExport(params);
+    },
+    [saveAndRecordExport]
   );
 
   return (
@@ -252,6 +257,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isDarkEffective,
         toggleQuickTheme,
         recordExport,
+        saveAndRecordExport,
         toast,
       }}
     >

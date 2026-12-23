@@ -5,11 +5,14 @@ import { triggerBlobDownload } from './image/imageUtils';
 
 export interface SaveFileResult {
   ok: boolean;
-  method: 'native-share' | 'web-download' | 'cancelled' | 'error';
+  method: 'native-saved' | 'native-share' | 'web-download' | 'cancelled' | 'error';
+  savedPath?: string;
+  filename?: string;
   message?: string;
 }
 
 const MAX_FILENAME_LENGTH = 120;
+const APP_EXPORT_FOLDER = 'PocketForge';
 
 function truncateUtf16Safe(str: string, maxUnits: number): string {
   if (str.length <= maxUnits) return str;
@@ -118,11 +121,44 @@ function isUserCancelledError(err: unknown): boolean {
   return /cancel|dismiss|abort/i.test(msg);
 }
 
+function splitNameAndExt(filename: string): { stem: string; ext: string } {
+  const lastDot = filename.lastIndexOf('.');
+  if (lastDot > 0 && lastDot < filename.length - 1) {
+    return { stem: filename.slice(0, lastDot), ext: filename.slice(lastDot) };
+  }
+  return { stem: filename, ext: '' };
+}
+
+async function resolveUniqueDocumentsName(baseFilename: string): Promise<string> {
+  const { stem, ext } = splitNameAndExt(baseFilename);
+  let candidate = baseFilename;
+
+  for (let i = 2; i <= 50; i++) {
+    try {
+      await Filesystem.stat({
+        path: `${APP_EXPORT_FOLDER}/${candidate}`,
+        directory: Directory.Documents,
+      });
+      // Already exists, try next numbered name
+      const suffix = `_${i}`;
+      const maxStem = Math.max(1, MAX_FILENAME_LENGTH - ext.length - suffix.length);
+      candidate = `${truncateUtf16Safe(stem, maxStem)}${suffix}${ext}`;
+    } catch {
+      return candidate;
+    }
+  }
+
+  const stamp = Date.now().toString().slice(-6);
+  const maxStem = Math.max(1, MAX_FILENAME_LENGTH - ext.length - stamp.length - 1);
+  return `${truncateUtf16Safe(stem, maxStem)}_${stamp}${ext}`;
+}
+
 /**
- * Saves/shares an exported Blob:
- * - On Capacitor native platforms (Android/iOS): writes to Directory.Cache, opens native Share sheet,
- *   and cleans up the temporary cache file afterwards.
- * - On web: reuses the existing triggerBlobDownload helper unchanged.
+ * Saves an exported Blob directly to device storage WITHOUT opening the Share sheet:
+ * - On Capacitor native (Android/iOS): saves to Documents/PocketForge/<filename>.
+ *   On Android 10 and older, requests public storage permission if needed.
+ *   Falls back to app Data directory only if Documents cannot be written.
+ * - On web: triggers a normal browser download.
  */
 export async function saveFile(
   blob: Blob,
@@ -131,12 +167,91 @@ export async function saveFile(
 ): Promise<SaveFileResult> {
   if (!Capacitor.isNativePlatform()) {
     triggerBlobDownload(blob, filename);
-    return { ok: true, method: 'web-download' };
+    return { ok: true, method: 'web-download', filename };
   }
 
   const safeName = sanitiseFilename(filename);
+
+  try {
+    const base64Data = await blobToBase64(blob);
+
+    // Ensure permission on older Android versions (no-op / granted on Android 11+)
+    try {
+      const perm = await Filesystem.checkPermissions();
+      if (perm.publicStorage !== 'granted') {
+        await Filesystem.requestPermissions();
+      }
+    } catch {
+      // Ignore permission check failures on platforms where not needed
+    }
+
+    try {
+      const uniqueName = await resolveUniqueDocumentsName(safeName);
+      const targetPath = `${APP_EXPORT_FOLDER}/${uniqueName}`;
+      await Filesystem.writeFile({
+        path: targetPath,
+        data: base64Data,
+        directory: Directory.Documents,
+        recursive: true,
+      });
+      return {
+        ok: true,
+        method: 'native-saved',
+        savedPath: `Documents/${targetPath}`,
+        filename: uniqueName,
+      };
+    } catch {
+      // Fallback to private app Data folder so saving never silently fails
+      const fallbackPath = `${APP_EXPORT_FOLDER}/${Date.now()}-${safeName}`;
+      await Filesystem.writeFile({
+        path: fallbackPath,
+        data: base64Data,
+        directory: Directory.Data,
+        recursive: true,
+      });
+      return {
+        ok: true,
+        method: 'native-saved',
+        savedPath: `App Storage/${fallbackPath}`,
+        filename: safeName,
+      };
+    }
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Unable to save this file on device.';
+    return { ok: false, method: 'error', message };
+  }
+}
+
+/**
+ * Opens the native Share sheet (or browser share/download fallback) when the user explicitly taps Share.
+ */
+export async function shareFile(
+  blob: Blob,
+  filename: string
+): Promise<SaveFileResult> {
+  const safeName = sanitiseFilename(filename);
+
+  if (!Capacitor.isNativePlatform()) {
+    try {
+      const file = new File([blob], safeName, { type: blob.type || 'application/octet-stream' });
+      if (typeof navigator !== 'undefined' && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ title: safeName, files: [file] });
+        return { ok: true, method: 'native-share', filename: safeName };
+      }
+    } catch (err) {
+      if (isUserCancelledError(err)) {
+        return { ok: false, method: 'cancelled' };
+      }
+    }
+    triggerBlobDownload(blob, safeName);
+    return { ok: true, method: 'web-download', filename: safeName };
+  }
+
   const uniquePrefix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const cachePath = `export/${uniquePrefix}-${safeName}`;
+  const cachePath = `share/${uniquePrefix}-${safeName}`;
   let fileWritten = false;
 
   try {
@@ -156,12 +271,12 @@ export async function saveFile(
     });
 
     await Share.share({
-      title: filename,
+      title: safeName,
       files: [uri],
-      dialogTitle: 'Save or share',
+      dialogTitle: 'Share file',
     });
 
-    return { ok: true, method: 'native-share' };
+    return { ok: true, method: 'native-share', filename: safeName };
   } catch (err) {
     if (isUserCancelledError(err)) {
       return { ok: false, method: 'cancelled' };
@@ -169,7 +284,7 @@ export async function saveFile(
     const message =
       err instanceof Error && err.message
         ? err.message
-        : 'Unable to save or share this file on device.';
+        : 'Unable to share this file.';
     return { ok: false, method: 'error', message };
   } finally {
     if (fileWritten) {
@@ -179,7 +294,7 @@ export async function saveFile(
           directory: Directory.Cache,
         });
       } catch {
-        // Best-effort cache cleanup; never fail the export if deletion fails.
+        // Best-effort cache cleanup
       }
     }
   }

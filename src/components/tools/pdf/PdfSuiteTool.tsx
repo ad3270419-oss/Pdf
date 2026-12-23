@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
-import { Upload, Download, Sparkles, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Upload, Download, Sparkles, CheckCircle2, AlertCircle, Share2 } from 'lucide-react';
 import {
   createSamplePdfFile,
   mergePdfFiles,
@@ -14,6 +14,7 @@ import {
   imagesToPdfDocument,
   pdfBytesToBlob,
 } from '../../../utils/pdf/pdfUtils';
+import { shareFile } from '../../../utils/nativeSave';
 import {
   PdfCompressionLevel,
   PdfToolError,
@@ -61,7 +62,7 @@ const COMPRESSION_OPTIONS: { id: PdfCompressionLevel; label: string; hint: strin
 ];
 
 export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
-  const { settings, recordExport, hapticTap } = useAppContext();
+  const { settings, saveAndRecordExport, hapticTap } = useAppContext();
 
   const [files, setFiles] = useState<File[]>([]);
   const [pageCount, setPageCount] = useState<number>(0);
@@ -81,6 +82,7 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [lastExport, setLastExport] = useState<{ blob: Blob; filename: string } | null>(null);
 
   const isMultiFile = toolId === 'pdf-merge' || toolId === 'image-to-pdf';
   const isImageInput = toolId === 'image-to-pdf';
@@ -146,12 +148,17 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
   };
 
   const saveAndLog = (blob: Blob, filename: string, message: string) => {
-    recordExport({
+    setLastExport({ blob, filename });
+    void saveAndRecordExport({
       blob,
       filename,
       toolId,
       toolTitle,
       category: 'pdf',
+    }).then((res) => {
+      if (res.ok && res.savedPath) {
+        setStatusMessage(`${message} Saved to ${res.savedPath}.`);
+      }
     });
     setStatusMessage(message);
   };
@@ -166,6 +173,7 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
     setStatusMessage(null);
     setErrorMessage(null);
     setProgressText(null);
+    setLastExport(null);
 
     try {
       const primary = files[0];
@@ -580,6 +588,24 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             <Download className="w-4 h-4" />
             {isProcessing ? progressText || 'Processing...' : `${toolTitle}`}
           </button>
+
+          {lastExport && !isProcessing && (
+            <button
+              type="button"
+              onClick={() => {
+                hapticTap();
+                void shareFile(lastExport.blob, lastExport.filename).then((res) => {
+                  if (!res.ok && res.method === 'error') {
+                    setErrorMessage(res.message || 'Could not share this file.');
+                  }
+                });
+              }}
+              className="w-full min-h-[46px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-2 active:scale-[0.985] transition-all cursor-pointer"
+            >
+              <Share2 className="w-4 h-4 text-[#F43F5E]" />
+              Share {lastExport.filename}
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -40,11 +40,82 @@ jobs:
       - name: Sync web assets to Android
         run: npx cap sync android
 
+      - name: Decode permanent Android signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$HOME/.android/pocketforge.jks"
+            echo "KEYSTORE_PATH=$HOME/.android/pocketforge.jks" >> "$GITHUB_ENV"
+          else
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set; APK will use ephemeral debug key."
+          fi
+
+      - name: Configure updatable versioning, signing, and storage permissions
+        env:
+          BUILD_VERSION_CODE: ${{ github.run_number }}
+          BUILD_VERSION_NAME: 1.1.${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+
+            // 1. Patch android/app/build.gradle for increasing version & permanent signing key
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            const vCode = process.env.BUILD_VERSION_CODE;
+            const vName = process.env.BUILD_VERSION_NAME;
+
+            if (!/versionCode\s+\d+/.test(gradle) || !/versionName\s+"[^"]+"/.test(gradle)) {
+              throw new Error("Could not find versionCode/versionName in android/app/build.gradle");
+            }
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${vCode}`);
+            gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${vName}"`);
+
+            if (!gradle.includes("signingConfigs {")) {
+              const signingBlock = `    signingConfigs {
+                  debug {
+                      if (System.getenv("KEYSTORE_PATH")) {
+                          storeFile file(System.getenv("KEYSTORE_PATH"))
+                          storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                          keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                          keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                      }
+                  }
+              }
+              buildTypes {`;
+              gradle = gradle.replace("    buildTypes {", signingBlock);
+            }
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+
+            // 2. Patch AndroidManifest.xml so Android 9/10 can also save directly to Documents/PocketForge
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifest = fs.readFileSync(manifestPath, "utf8");
+            if (!manifest.includes("requestLegacyExternalStorage")) {
+              manifest = manifest.replace(
+                "<application\n",
+                "<application\n        android:requestLegacyExternalStorage=\"true\"\n"
+              );
+            }
+            if (!manifest.includes("WRITE_EXTERNAL_STORAGE")) {
+              manifest = manifest.replace(
+                "</manifest>",
+                `    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n</manifest>`
+              );
+            }
+            fs.writeFileSync(manifestPath, manifest, "utf8");
+            console.log(`Configured Android build: versionCode=${vCode}, versionName=${vName}`);
+          '
+
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
       - name: Assemble Debug APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleDebug --stacktrace --no-daemon
 
       - name: Upload APK artifact
@@ -57,4 +128,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v${{ github.run_number }} android/app/build/outputs/apk/debug/app-debug.apk --title "Release v${{ github.run_number }}" --notes "Automated PocketForge APK Build" --latest
+          gh release create v${{ github.run_number }} android/app/build/outputs/apk/debug/app-debug.apk --title "PocketForge v1.1.${{ github.run_number }}" --notes "Automated updatable PocketForge APK build (v1.1.${{ github.run_number }})" --latest

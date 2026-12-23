@@ -296,44 +296,150 @@ export async function updatePdfMetadata(
   return await doc.save();
 }
 
-export async function imagesToPdfDocument(files: File[]): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.create();
+export type ImageToPdfQuality = 'small' | 'balanced' | 'high';
+export type ImageToPdfPageSize = 'fit' | 'A4' | 'LETTER';
 
-  for (const file of files) {
-    // Normalize any image format (JPG, PNG, WEBP, BMP) via Canvas to JPEG bytes for pdf-lib embedding
-    const dataUrl = await new Promise<string>((res, rej) => {
-      const r = new FileReader();
-      r.onload = () => res(r.result as string);
-      r.onerror = rej;
-      r.readAsDataURL(file);
-    });
-    const img = await new Promise<HTMLImageElement>((res, rej) => {
+export interface ImageToPdfOptions {
+  qualityPreset?: ImageToPdfQuality;
+  pageSize?: ImageToPdfPageSize;
+  targetMaxKb?: number | null;
+  onProgress?: (current: number, total: number) => void;
+}
+
+const IMAGE_QUALITY_PRESETS: Record<ImageToPdfQuality, { maxSide: number; jpegQuality: number }> = {
+  small: { maxSide: 1280, jpegQuality: 0.55 },
+  balanced: { maxSide: 1800, jpegQuality: 0.78 },
+  high: { maxSide: 2600, jpegQuality: 0.92 },
+};
+
+async function loadHtmlImage(file: File): Promise<HTMLImageElement> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    return await new Promise<HTMLImageElement>((res, rej) => {
       const el = new Image();
       el.onload = () => res(el);
-      el.onerror = rej;
-      el.src = dataUrl;
+      el.onerror = () => rej(new Error(`Could not read image: ${file.name}`));
+      el.src = objectUrl;
     });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function compileImagesWithSettings(
+  loaded: HTMLImageElement[],
+  maxSide: number,
+  jpegQuality: number,
+  pageSize: ImageToPdfPageSize
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+
+  for (const img of loaded) {
+    const rawW = img.naturalWidth || img.width;
+    const rawH = img.naturalHeight || img.height;
+    const longest = Math.max(rawW, rawH);
+    const scale = longest > maxSide ? maxSide / longest : 1;
+    const canvasW = Math.max(1, Math.round(rawW * scale));
+    const canvasH = Math.max(1, Math.round(rawH * scale));
+
     const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth || img.width;
-    canvas.height = img.naturalHeight || img.height;
+    canvas.width = canvasW;
+    canvas.height = canvasH;
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0);
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    ctx.drawImage(img, 0, 0, canvasW, canvasH);
 
     const jpgBlob = await new Promise<Blob>((res, rej) =>
-      canvas.toBlob((b) => (b ? res(b) : rej(new Error('Blob error'))), 'image/jpeg', 0.92)
+      canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not process image.'))), 'image/jpeg', jpegQuality)
     );
     const jpgBytes = await jpgBlob.arrayBuffer();
+    canvas.width = 0;
+    canvas.height = 0;
+
     const embedded = await pdfDoc.embedJpg(jpgBytes);
-    const page = pdfDoc.addPage([embedded.width, embedded.height]);
-    page.drawImage(embedded, {
-      x: 0,
-      y: 0,
-      width: embedded.width,
-      height: embedded.height,
-    });
+
+    if (pageSize === 'fit') {
+      const page = pdfDoc.addPage([embedded.width, embedded.height]);
+      page.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: embedded.width,
+        height: embedded.height,
+      });
+    } else {
+      const [baseW, baseH] = PAGE_DIMENSIONS[pageSize];
+      const isLandscape = embedded.width > embedded.height;
+      const pageW = isLandscape ? baseH : baseW;
+      const pageH = isLandscape ? baseW : baseH;
+      const margin = 24;
+      const availW = pageW - margin * 2;
+      const availH = pageH - margin * 2;
+      const fitScale = Math.min(availW / embedded.width, availH / embedded.height);
+      const drawW = embedded.width * fitScale;
+      const drawH = embedded.height * fitScale;
+      const page = pdfDoc.addPage([pageW, pageH]);
+      page.drawImage(embedded, {
+        x: (pageW - drawW) / 2,
+        y: (pageH - drawH) / 2,
+        width: drawW,
+        height: drawH,
+      });
+    }
   }
 
-  return await pdfDoc.save();
+  return await pdfDoc.save({ useObjectStreams: true });
+}
+
+export async function buildImagesToPdf(
+  files: File[],
+  options: ImageToPdfOptions = {}
+): Promise<{ bytes: Uint8Array; reachedTarget: boolean }> {
+  const qualityPreset = options.qualityPreset ?? 'balanced';
+  const pageSize = options.pageSize ?? 'fit';
+  const targetBytes =
+    options.targetMaxKb && options.targetMaxKb > 0 ? options.targetMaxKb * 1024 : null;
+
+  const loaded: HTMLImageElement[] = [];
+  for (let i = 0; i < files.length; i++) {
+    options.onProgress?.(i + 1, files.length);
+    loaded.push(await loadHtmlImage(files[i]));
+  }
+
+  let { maxSide, jpegQuality } = IMAGE_QUALITY_PRESETS[qualityPreset];
+  let bestBytes = await compileImagesWithSettings(loaded, maxSide, jpegQuality, pageSize);
+
+  if (!targetBytes || bestBytes.byteLength <= targetBytes) {
+    return { bytes: bestBytes, reachedTarget: true };
+  }
+
+  // Try progressively smaller quality & resolution to fit under the requested max size
+  const attempts = [
+    { maxSide: Math.min(maxSide, 1600), jpegQuality: Math.min(jpegQuality, 0.62) },
+    { maxSide: Math.min(maxSide, 1280), jpegQuality: Math.min(jpegQuality, 0.46) },
+    { maxSide: Math.min(maxSide, 1000), jpegQuality: Math.min(jpegQuality, 0.34) },
+    { maxSide: Math.min(maxSide, 780), jpegQuality: Math.min(jpegQuality, 0.25) },
+  ];
+
+  for (const step of attempts) {
+    const candidate = await compileImagesWithSettings(
+      loaded,
+      step.maxSide,
+      step.jpegQuality,
+      pageSize
+    );
+    if (candidate.byteLength < bestBytes.byteLength) {
+      bestBytes = candidate;
+    }
+    if (bestBytes.byteLength <= targetBytes) {
+      return { bytes: bestBytes, reachedTarget: true };
+    }
+  }
+
+  return { bytes: bestBytes, reachedTarget: false };
+}
+
+export async function imagesToPdfDocument(files: File[]): Promise<Uint8Array> {
+  const result = await buildImagesToPdf(files, { qualityPreset: 'high', pageSize: 'fit' });
+  return result.bytes;
 }
