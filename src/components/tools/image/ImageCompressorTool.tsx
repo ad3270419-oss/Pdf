@@ -7,14 +7,22 @@ import {
   formatBytes,
 } from '../../../utils/image/imageUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 const TARGET_PRESETS = [50, 100, 200, 500];
 
 export default function ImageCompressorTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [sourceInfo, setSourceInfo] = useState<LoadedImageInfo | null>(null);
+  const [outputName, setOutputName] = useState<string>('');
   const [targetKb, setTargetKb] = useState<number>(100);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
   const [result, setResult] = useState<{
     blob: Blob;
     qualityUsed: number;
@@ -45,7 +53,10 @@ export default function ImageCompressorTool() {
       async (blob) => {
         if (!blob) return;
         const file = new File([blob], 'HighRes_Photo.jpg', { type: 'image/jpeg' });
-        setSourceInfo(await loadImageFile(file));
+        const info = await loadImageFile(file);
+        setSourceInfo(info);
+        setOutputName('HighRes_Photo_Compressed');
+        setSavedExport(null);
       },
       'image/jpeg',
       0.98
@@ -55,12 +66,16 @@ export default function ImageCompressorTool() {
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setSourceInfo(await loadImageFile(file));
+    const info = await loadImageFile(file);
+    setSourceInfo(info);
+    setOutputName(`${file.name.replace(/\.[^.]+$/, '')}_Compressed`);
+    setSavedExport(null);
   };
 
   useEffect(() => {
     if (!sourceInfo) return;
     let cancelled = false;
+    setSavedExport(null);
     compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg').then((res) => {
       if (cancelled) return;
       const previewUrl = URL.createObjectURL(res.blob);
@@ -74,15 +89,23 @@ export default function ImageCompressorTool() {
     };
   }, [sourceInfo, targetKb]);
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (!result || !sourceInfo) return;
     const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
-    recordExport({
+    const filename = formatNamedOutput(outputName, `${base}_${targetKb}KB`, '.jpg');
+    const saveRes = await saveAndRecordExport({
       blob: result.blob,
-      filename: `${base}_${targetKb}KB.jpg`,
+      filename,
       toolId: 'img-compressor',
       toolTitle: 'Target Compressor',
       category: 'image',
+      forceDownload: true,
+    });
+    setSavedExport({
+      blob: result.blob,
+      filename: saveRes.filename || filename,
+      savedPath: saveRes.savedPath,
+      note: `Shrunk ${formatBytes(sourceInfo.sizeBytes)} → ${formatBytes(result.blob.size)}.`,
     });
   };
 
@@ -135,14 +158,14 @@ export default function ImageCompressorTool() {
           <input
             type="range"
             min={15}
-            max={600}
+            max={1024}
             step={5}
             value={targetKb}
             onChange={(e) => setTargetKb(Number(e.target.value))}
             className="flex-1 accent-[#F43F5E] cursor-pointer"
           />
-          <span className="text-xs font-mono font-bold tabular-nums w-14 text-right">
-            {targetKb} KB
+          <span className="text-xs font-mono font-bold tabular-nums w-16 text-right">
+            {targetKb >= 1024 ? '1 MB' : `${targetKb} KB`}
           </span>
         </div>
 
@@ -167,6 +190,14 @@ export default function ImageCompressorTool() {
               />
             </div>
 
+            <OutputFileNameInput
+              value={outputName}
+              onChange={setOutputName}
+              extension=".jpg"
+              label="Output File Name"
+              placeholder="Enter file name"
+            />
+
             <button
               type="button"
               onClick={handleDownload}
@@ -175,6 +206,8 @@ export default function ImageCompressorTool() {
               <Download className="w-4 h-4" />
               Save ({formatBytes(result.blob.size)})
             </button>
+
+            <SavedSharePanel saved={savedExport} />
           </>
         )}
       </div>

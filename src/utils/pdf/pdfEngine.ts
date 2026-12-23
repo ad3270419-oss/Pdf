@@ -539,10 +539,17 @@ export type PdfCompressionLevel = 'light' | 'balanced' | 'small';
 export async function compressPdf(
   file: File,
   level: PdfCompressionLevel = 'balanced',
-  onProgress?: (current: number, total: number) => void
-): Promise<{ bytes: Uint8Array; originalBytes: number; usedLosslessFallback: boolean }> {
+  onProgress?: (current: number, total: number) => void,
+  targetMaxKb?: number | null
+): Promise<{
+  bytes: Uint8Array;
+  originalBytes: number;
+  usedLosslessFallback: boolean;
+  reachedTarget: boolean;
+}> {
   const raw = new Uint8Array(await file.arrayBuffer());
   const originalBytes = raw.byteLength;
+  const targetBytes = targetMaxKb && targetMaxKb > 0 ? targetMaxKb * 1024 : null;
 
   // Always compute a clean lossless version first
   let losslessBytes: Uint8Array = raw;
@@ -556,30 +563,81 @@ export async function compressPdf(
     // Keep raw bytes if pdf-lib can't load directly
   }
 
-  if (level === 'light') {
-    const best = losslessBytes.byteLength < originalBytes ? losslessBytes : raw;
-    return { bytes: best, originalBytes, usedLosslessFallback: false };
+  const bestLossless = losslessBytes.byteLength < originalBytes ? losslessBytes : raw;
+
+  if (level === 'light' && !targetBytes) {
+    return {
+      bytes: bestLossless,
+      originalBytes,
+      usedLosslessFallback: false,
+      reachedTarget: true,
+    };
+  }
+
+  if (targetBytes && bestLossless.byteLength <= targetBytes && level === 'light') {
+    return {
+      bytes: bestLossless,
+      originalBytes,
+      usedLosslessFallback: false,
+      reachedTarget: true,
+    };
   }
 
   const { pdfDoc, destroy } = await openPdfDocument(raw);
   try {
-    const preset =
+    const initialPreset =
       level === 'small'
         ? { scale: 1.0, jpegQuality: 0.48 }
-        : { scale: 1.35, jpegQuality: 0.68 };
+        : level === 'light'
+          ? { scale: 1.6, jpegQuality: 0.8 }
+          : { scale: 1.35, jpegQuality: 0.68 };
 
-    const rebuilt = await rebuildPdfFromRenderedPages(pdfDoc, {
-      ...preset,
-      onProgress,
-    });
+    let bestBytes = (
+      await rebuildPdfFromRenderedPages(pdfDoc, {
+        ...initialPreset,
+        onProgress,
+      })
+    ).bytes;
 
-    // Never return a file larger than the lossless version
-    const bestLossless = losslessBytes.byteLength < originalBytes ? losslessBytes : raw;
-    if (rebuilt.bytes.byteLength >= bestLossless.byteLength) {
-      return { bytes: bestLossless, originalBytes, usedLosslessFallback: true };
+    if (targetBytes && bestBytes.byteLength > targetBytes) {
+      const retries = [
+        { scale: 1.15, jpegQuality: 0.56 },
+        { scale: 0.95, jpegQuality: 0.42 },
+        { scale: 0.8, jpegQuality: 0.3 },
+      ];
+      for (const step of retries) {
+        if (step.scale >= initialPreset.scale && step.jpegQuality >= initialPreset.jpegQuality) {
+          continue;
+        }
+        const candidate = (
+          await rebuildPdfFromRenderedPages(pdfDoc, {
+            ...step,
+            onProgress,
+          })
+        ).bytes;
+        if (candidate.byteLength < bestBytes.byteLength) {
+          bestBytes = candidate;
+        }
+        if (bestBytes.byteLength <= targetBytes) break;
+      }
     }
 
-    return { bytes: rebuilt.bytes, originalBytes, usedLosslessFallback: false };
+    // Never return a file larger than the lossless version
+    if (bestBytes.byteLength >= bestLossless.byteLength) {
+      return {
+        bytes: bestLossless,
+        originalBytes,
+        usedLosslessFallback: true,
+        reachedTarget: !targetBytes || bestLossless.byteLength <= targetBytes,
+      };
+    }
+
+    return {
+      bytes: bestBytes,
+      originalBytes,
+      usedLosslessFallback: false,
+      reachedTarget: !targetBytes || bestBytes.byteLength <= targetBytes,
+    };
   } finally {
     await destroy();
   }

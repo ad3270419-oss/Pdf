@@ -9,11 +9,19 @@ import {
   DocScanOptions,
 } from '../../../utils/image/imageUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 export default function DocScanEffectTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [sourceInfo, setSourceInfo] = useState<LoadedImageInfo | null>(null);
+  const [outputName, setOutputName] = useState<string>('');
+  const [quality, setQuality] = useState<number>(85);
   const [options, setOptions] = useState<DocScanOptions>({
     mode: 'bw-threshold',
     contrast: 55,
@@ -22,6 +30,7 @@ export default function DocScanEffectTool() {
   });
   const [scannedBlob, setScannedBlob] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleReceipt = () => {
     hapticTap();
@@ -47,20 +56,29 @@ export default function DocScanEffectTool() {
 
     canvas.toBlob(async (blob) => {
       if (!blob) return;
-      setSourceInfo(await loadImageFile(new File([blob], 'Receipt.jpg', { type: 'image/jpeg' })));
+      const info = await loadImageFile(new File([blob], 'Receipt.jpg', { type: 'image/jpeg' }));
+      setSourceInfo(info);
+      setOutputName('Receipt_Scan');
+      setSavedExport(null);
     }, 'image/jpeg');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setSourceInfo(await loadImageFile(file));
+    const info = await loadImageFile(file);
+    setSourceInfo(info);
+    setOutputName(`${file.name.replace(/\.[^.]+$/, '')}_Scan`);
+    setSavedExport(null);
   };
 
   useEffect(() => {
     if (!sourceInfo) return;
+    let cancelled = false;
+    setSavedExport(null);
     const outCanvas = applyDocScannerEffect(sourceInfo.img, options);
-    canvasToBlobWithFormat(outCanvas, 'image/jpeg', 0.92).then((blob) => {
+    canvasToBlobWithFormat(outCanvas, 'image/jpeg', quality / 100).then((blob) => {
+      if (cancelled) return;
       setScannedBlob(blob);
       const url = URL.createObjectURL(blob);
       setPreviewUrl((prev) => {
@@ -68,7 +86,30 @@ export default function DocScanEffectTool() {
         return url;
       });
     });
-  }, [sourceInfo, options]);
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceInfo, options, quality]);
+
+  const handleSave = async () => {
+    if (!sourceInfo || !scannedBlob) return;
+    const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
+    const filename = formatNamedOutput(outputName, `${base}_Scan`, '.jpg');
+    const saveRes = await saveAndRecordExport({
+      blob: scannedBlob,
+      filename,
+      toolId: 'img-docscan',
+      toolTitle: 'Document Scanner',
+      category: 'image',
+      forceDownload: true,
+    });
+    setSavedExport({
+      blob: scannedBlob,
+      filename: saveRes.filename || filename,
+      savedPath: saveRes.savedPath,
+      note: `${formatBytes(sourceInfo.sizeBytes)} → ${formatBytes(scannedBlob.size)}.`,
+    });
+  };
 
   return (
     <div className="space-y-4">
@@ -78,7 +119,9 @@ export default function DocScanEffectTool() {
           <span className="text-sm font-bold text-slate-900 dark:text-white truncate max-w-full">
             {sourceInfo ? sourceInfo.file.name : 'Choose Document Photo'}
           </span>
-          <span className="text-xs text-slate-400 mt-0.5">Receipts, pages, whiteboards</span>
+          <span className="text-xs text-slate-400 mt-0.5 tabular-nums">
+            {sourceInfo ? `Original ${formatBytes(sourceInfo.sizeBytes)}` : 'Receipts, pages, whiteboards'}
+          </span>
           <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
         </label>
 
@@ -145,7 +188,31 @@ export default function DocScanEffectTool() {
               {options.contrast}
             </span>
           </div>
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-bold text-slate-500 w-16">Quality</span>
+            <input
+              type="range"
+              min={30}
+              max={100}
+              value={quality}
+              onChange={(e) => setQuality(Number(e.target.value))}
+              className="flex-1 accent-[#F43F5E] cursor-pointer"
+            />
+            <span className="text-xs font-mono font-bold tabular-nums w-10 text-right">
+              {quality}%
+            </span>
+          </div>
         </div>
+
+        {sourceInfo && scannedBlob && (
+          <div className="flex items-center justify-between text-xs font-mono bg-slate-50 dark:bg-[#0B0D12] px-4 py-3 rounded-2xl tabular-nums">
+            <span className="text-slate-500">{formatBytes(sourceInfo.sizeBytes)}</span>
+            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+              → {formatBytes(scannedBlob.size)}
+            </span>
+            <span className="text-slate-400 uppercase">JPG</span>
+          </div>
+        )}
 
         {previewUrl && (
           <div className="rounded-2xl overflow-hidden bg-slate-100 dark:bg-[#0B0D12] max-h-64 flex items-center justify-center p-2">
@@ -159,23 +226,26 @@ export default function DocScanEffectTool() {
         )}
 
         {sourceInfo && scannedBlob && (
-          <button
-            type="button"
-            onClick={() => {
-              const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
-              recordExport({
-                blob: scannedBlob,
-                filename: `${base}_Scan.jpg`,
-                toolId: 'img-docscan',
-                toolTitle: 'Document Scanner',
-                category: 'image',
-              });
-            }}
-            className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
-          >
-            <Download className="w-4 h-4" />
-            Save Scan ({formatBytes(scannedBlob.size)})
-          </button>
+          <>
+            <OutputFileNameInput
+              value={outputName}
+              onChange={setOutputName}
+              extension=".jpg"
+              label="Output File Name"
+              placeholder="Enter file name"
+            />
+
+            <button
+              type="button"
+              onClick={handleSave}
+              className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
+            >
+              <Download className="w-4 h-4" />
+              Save Scan ({formatBytes(scannedBlob.size)})
+            </button>
+
+            <SavedSharePanel saved={savedExport} />
+          </>
         )}
       </div>
     </div>

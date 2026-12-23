@@ -8,6 +8,12 @@ import {
   formatBytes,
 } from '../../../utils/image/imageUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 const FORMAT_OPTIONS: { label: string; ext: string; mime: ImageOutputFormat }[] = [
   { label: 'JPG', ext: 'jpg', mime: 'image/jpeg' },
@@ -17,13 +23,15 @@ const FORMAT_OPTIONS: { label: string; ext: string; mime: ImageOutputFormat }[] 
 ];
 
 export default function ImageConverterTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [sourceInfo, setSourceInfo] = useState<LoadedImageInfo | null>(null);
+  const [outputName, setOutputName] = useState<string>('');
   const [targetFormat, setTargetFormat] = useState<ImageOutputFormat>('image/webp');
   const [quality, setQuality] = useState<number>(88);
   const [convertedBlob, setConvertedBlob] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleImage = () => {
     hapticTap();
@@ -47,19 +55,26 @@ export default function ImageConverterTool() {
     canvas.toBlob(async (blob) => {
       if (!blob) return;
       const sampleFile = new File([blob], 'Sample_Image.png', { type: 'image/png' });
-      setSourceInfo(await loadImageFile(sampleFile));
+      const info = await loadImageFile(sampleFile);
+      setSourceInfo(info);
+      setOutputName('Sample_Image');
+      setSavedExport(null);
     }, 'image/png');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setSourceInfo(await loadImageFile(file));
+    const info = await loadImageFile(file);
+    setSourceInfo(info);
+    setOutputName(file.name.replace(/\.[^.]+$/, ''));
+    setSavedExport(null);
   };
 
   useEffect(() => {
     if (!sourceInfo) return;
     let cancelled = false;
+    setSavedExport(null);
     const run = async () => {
       const canvas = document.createElement('canvas');
       canvas.width = sourceInfo.width;
@@ -88,15 +103,23 @@ export default function ImageConverterTool() {
   const selectedOption = FORMAT_OPTIONS.find((f) => f.mime === targetFormat) || FORMAT_OPTIONS[0];
   const supportsQuality = targetFormat === 'image/jpeg' || targetFormat === 'image/webp';
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (!convertedBlob || !sourceInfo) return;
     const baseName = sourceInfo.file.name.replace(/\.[^.]+$/, '');
-    recordExport({
+    const filename = formatNamedOutput(outputName, baseName, `.${selectedOption.ext}`);
+    const saveRes = await saveAndRecordExport({
       blob: convertedBlob,
-      filename: `${baseName}.${selectedOption.ext}`,
+      filename,
       toolId: 'img-converter',
       toolTitle: 'Format Converter',
       category: 'image',
+      forceDownload: true,
+    });
+    setSavedExport({
+      blob: convertedBlob,
+      filename: saveRes.filename || filename,
+      savedPath: saveRes.savedPath,
+      note: `${formatBytes(sourceInfo.sizeBytes)} → ${formatBytes(convertedBlob.size)}.`,
     });
   };
 
@@ -162,6 +185,16 @@ export default function ImageConverterTool() {
           </span>
         </div>
 
+        {sourceInfo && convertedBlob && (
+          <div className="flex items-center justify-between text-xs font-mono bg-slate-50 dark:bg-[#0B0D12] px-4 py-3 rounded-2xl tabular-nums">
+            <span className="text-slate-500">{formatBytes(sourceInfo.sizeBytes)}</span>
+            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+              → {formatBytes(convertedBlob.size)}
+            </span>
+            <span className="text-slate-400 uppercase">{selectedOption.label}</span>
+          </div>
+        )}
+
         {previewUrl && (
           <div className="rounded-2xl overflow-hidden bg-slate-100 dark:bg-[#0B0D12] max-h-56 flex items-center justify-center p-2">
             <img
@@ -174,14 +207,26 @@ export default function ImageConverterTool() {
         )}
 
         {sourceInfo && convertedBlob && (
-          <button
-            type="button"
-            onClick={handleDownload}
-            className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
-          >
-            <Download className="w-4 h-4" />
-            Save {selectedOption.label} ({formatBytes(convertedBlob.size)})
-          </button>
+          <>
+            <OutputFileNameInput
+              value={outputName}
+              onChange={setOutputName}
+              extension={`.${selectedOption.ext}`}
+              label="Output File Name"
+              placeholder="Enter file name"
+            />
+
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
+            >
+              <Download className="w-4 h-4" />
+              Save {selectedOption.label} ({formatBytes(convertedBlob.size)})
+            </button>
+
+            <SavedSharePanel saved={savedExport} />
+          </>
         )}
       </div>
     </div>

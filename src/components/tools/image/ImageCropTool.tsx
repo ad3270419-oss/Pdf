@@ -7,6 +7,12 @@ import {
   formatBytes,
 } from '../../../utils/image/imageUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 interface AspectPreset {
   id: string;
@@ -23,16 +29,19 @@ const ASPECT_PRESETS: AspectPreset[] = [
 ];
 
 export default function ImageCropTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [sourceInfo, setSourceInfo] = useState<LoadedImageInfo | null>(null);
+  const [outputName, setOutputName] = useState<string>('');
   const [presetId, setPresetId] = useState<string>('passport');
+  const [quality, setQuality] = useState<number>(92);
   const [cropX, setCropX] = useState<number>(15);
   const [cropY, setCropY] = useState<number>(10);
   const [cropW, setCropW] = useState<number>(70);
   const [cropH, setCropH] = useState<number>(80);
   const [croppedBlob, setCroppedBlob] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleImage = () => {
     hapticTap();
@@ -52,14 +61,20 @@ export default function ImageCropTool() {
 
     canvas.toBlob(async (blob) => {
       if (!blob) return;
-      setSourceInfo(await loadImageFile(new File([blob], 'Portrait.png', { type: 'image/png' })));
+      const info = await loadImageFile(new File([blob], 'Portrait.png', { type: 'image/png' }));
+      setSourceInfo(info);
+      setOutputName('Portrait_Cropped');
+      setSavedExport(null);
     }, 'image/png');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setSourceInfo(await loadImageFile(file));
+    const info = await loadImageFile(file);
+    setSourceInfo(info);
+    setOutputName(`${file.name.replace(/\.[^.]+$/, '')}_Cropped`);
+    setSavedExport(null);
   };
 
   const applyPreset = (preset: AspectPreset) => {
@@ -90,6 +105,8 @@ export default function ImageCropTool() {
 
   useEffect(() => {
     if (!sourceInfo) return;
+    let cancelled = false;
+    setSavedExport(null);
     const sx = Math.round((cropX / 100) * sourceInfo.width);
     const sy = Math.round((cropY / 100) * sourceInfo.height);
     const sw = Math.max(16, Math.min(sourceInfo.width - sx, Math.round((cropW / 100) * sourceInfo.width)));
@@ -101,7 +118,8 @@ export default function ImageCropTool() {
     const ctx = canvas.getContext('2d')!;
     ctx.drawImage(sourceInfo.img, sx, sy, sw, sh, 0, 0, sw, sh);
 
-    canvasToBlobWithFormat(canvas, 'image/jpeg', 0.94).then((blob) => {
+    canvasToBlobWithFormat(canvas, 'image/jpeg', quality / 100).then((blob) => {
+      if (cancelled) return;
       setCroppedBlob(blob);
       const url = URL.createObjectURL(blob);
       setPreviewUrl((prev) => {
@@ -109,10 +127,34 @@ export default function ImageCropTool() {
         return url;
       });
     });
-  }, [sourceInfo, cropX, cropY, cropW, cropH]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceInfo, cropX, cropY, cropW, cropH, quality]);
 
   const pixelW = sourceInfo ? Math.round((cropW / 100) * sourceInfo.width) : 0;
   const pixelH = sourceInfo ? Math.round((cropH / 100) * sourceInfo.height) : 0;
+
+  const handleSave = async () => {
+    if (!sourceInfo || !croppedBlob) return;
+    const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
+    const filename = formatNamedOutput(outputName, `${base}_${presetId}`, '.jpg');
+    const saveRes = await saveAndRecordExport({
+      blob: croppedBlob,
+      filename,
+      toolId: 'img-crop',
+      toolTitle: 'Crop & Aspect Ratio',
+      category: 'image',
+      forceDownload: true,
+    });
+    setSavedExport({
+      blob: croppedBlob,
+      filename: saveRes.filename || filename,
+      savedPath: saveRes.savedPath,
+      note: `${formatBytes(sourceInfo.sizeBytes)} → ${formatBytes(croppedBlob.size)} (${pixelW}×${pixelH}).`,
+    });
+  };
 
   return (
     <div className="space-y-4">
@@ -123,7 +165,7 @@ export default function ImageCropTool() {
             {sourceInfo ? sourceInfo.file.name : 'Choose Photo'}
           </span>
           <span className="text-xs text-slate-400 mt-0.5 tabular-nums">
-            {sourceInfo ? `${sourceInfo.width}×${sourceInfo.height} px` : 'Freeform, 1:1, 4:5, 16:9, 35×45mm'}
+            {sourceInfo ? `${sourceInfo.width}×${sourceInfo.height} px · ${formatBytes(sourceInfo.sizeBytes)}` : 'Freeform, 1:1, 4:5, 16:9, 35×45mm'}
           </span>
           <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
         </label>
@@ -226,6 +268,31 @@ export default function ImageCropTool() {
           </div>
         </div>
 
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-xs font-bold text-slate-500">Quality</span>
+          <input
+            type="range"
+            min={25}
+            max={100}
+            value={quality}
+            onChange={(e) => setQuality(Number(e.target.value))}
+            className="flex-1 accent-[#F43F5E] cursor-pointer"
+          />
+          <span className="text-xs font-mono font-bold tabular-nums w-10 text-right">{quality}%</span>
+        </div>
+
+        {sourceInfo && croppedBlob && (
+          <div className="flex items-center justify-between text-xs font-mono bg-slate-50 dark:bg-[#0B0D12] px-4 py-3 rounded-2xl tabular-nums">
+            <span className="text-slate-500">{formatBytes(sourceInfo.sizeBytes)}</span>
+            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+              → {formatBytes(croppedBlob.size)}
+            </span>
+            <span className="text-slate-400">
+              {pixelW}×{pixelH}
+            </span>
+          </div>
+        )}
+
         {previewUrl && (
           <div className="rounded-2xl overflow-hidden bg-slate-100 dark:bg-[#0B0D12] max-h-56 flex items-center justify-center p-2">
             <img
@@ -238,23 +305,26 @@ export default function ImageCropTool() {
         )}
 
         {sourceInfo && croppedBlob && (
-          <button
-            type="button"
-            onClick={() => {
-              const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
-              recordExport({
-                blob: croppedBlob,
-                filename: `${base}_${presetId}.jpg`,
-                toolId: 'img-crop',
-                toolTitle: 'Crop & Aspect Ratio',
-                category: 'image',
-              });
-            }}
-            className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
-          >
-            <Download className="w-4 h-4" />
-            Save {pixelW}×{pixelH} ({formatBytes(croppedBlob.size)})
-          </button>
+          <>
+            <OutputFileNameInput
+              value={outputName}
+              onChange={setOutputName}
+              extension=".jpg"
+              label="Output File Name"
+              placeholder="Enter file name"
+            />
+
+            <button
+              type="button"
+              onClick={handleSave}
+              className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
+            >
+              <Download className="w-4 h-4" />
+              Save {pixelW}×{pixelH} ({formatBytes(croppedBlob.size)})
+            </button>
+
+            <SavedSharePanel saved={savedExport} />
+          </>
         )}
       </div>
     </div>

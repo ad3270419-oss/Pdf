@@ -1,24 +1,41 @@
 import React, { useState, useEffect } from 'react';
 import { Upload, Download, Lock, Unlock, Sparkles } from 'lucide-react';
 import {
+  ImageOutputFormat,
   LoadedImageInfo,
   loadImageFile,
   canvasToBlobWithFormat,
   formatBytes,
 } from '../../../utils/image/imageUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
+
+const OUTPUT_FORMATS: { label: string; ext: string; mime: ImageOutputFormat }[] = [
+  { label: 'JPG', ext: '.jpg', mime: 'image/jpeg' },
+  { label: 'PNG', ext: '.png', mime: 'image/png' },
+  { label: 'WEBP', ext: '.webp', mime: 'image/webp' },
+];
 
 export default function ImageResizerTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [sourceInfo, setSourceInfo] = useState<LoadedImageInfo | null>(null);
+  const [outputName, setOutputName] = useState<string>('');
   const [mode, setMode] = useState<'pixels' | 'percent'>('pixels');
   const [width, setWidth] = useState<number>(1080);
   const [height, setHeight] = useState<number>(720);
   const [lockAspect, setLockAspect] = useState<boolean>(true);
   const [percent, setPercent] = useState<number>(75);
+  const [outputFormat, setOutputFormat] = useState<ImageOutputFormat>('image/jpeg');
+  const [quality, setQuality] = useState<number>(85);
   const [resizedBlob, setResizedBlob] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleImage = () => {
     hapticTap();
@@ -38,8 +55,10 @@ export default function ImageResizerTool() {
       if (!blob) return;
       const info = await loadImageFile(new File([blob], 'Frame_1600x1200.png', { type: 'image/png' }));
       setSourceInfo(info);
+      setOutputName('Frame_Resized');
       setWidth(Math.round(info.width * 0.75));
       setHeight(Math.round(info.height * 0.75));
+      setSavedExport(null);
     }, 'image/png');
   };
 
@@ -48,8 +67,10 @@ export default function ImageResizerTool() {
     if (!file) return;
     const info = await loadImageFile(file);
     setSourceInfo(info);
+    setOutputName(`${file.name.replace(/\.[^.]+$/, '')}_Resized`);
     setWidth(info.width);
     setHeight(info.height);
+    setSavedExport(null);
   };
 
   const handleWidthChange = (nextW: number) => {
@@ -79,18 +100,27 @@ export default function ImageResizerTool() {
 
   useEffect(() => {
     if (!sourceInfo) return;
-    const outW = mode === 'percent' ? Math.max(16, Math.round((sourceInfo.width * percent) / 100)) : Math.max(16, width);
-    const outH = mode === 'percent' ? Math.max(16, Math.round((sourceInfo.height * percent) / 100)) : Math.max(16, height);
+    let cancelled = false;
+    setSavedExport(null);
+    const outW =
+      mode === 'percent' ? Math.max(16, Math.round((sourceInfo.width * percent) / 100)) : Math.max(16, width);
+    const outH =
+      mode === 'percent' ? Math.max(16, Math.round((sourceInfo.height * percent) / 100)) : Math.max(16, height);
 
     const canvas = document.createElement('canvas');
     canvas.width = outW;
     canvas.height = outH;
     const ctx = canvas.getContext('2d')!;
+    if (outputFormat === 'image/jpeg') {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, outW, outH);
+    }
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(sourceInfo.img, 0, 0, outW, outH);
 
-    canvasToBlobWithFormat(canvas, 'image/png', 0.92).then((blob) => {
+    canvasToBlobWithFormat(canvas, outputFormat, quality / 100).then((blob) => {
+      if (cancelled) return;
       setResizedBlob(blob);
       const url = URL.createObjectURL(blob);
       setPreviewUrl((prev) => {
@@ -98,10 +128,42 @@ export default function ImageResizerTool() {
         return url;
       });
     });
-  }, [sourceInfo, mode, width, height, percent]);
 
-  const effectiveW = mode === 'percent' && sourceInfo ? Math.max(16, Math.round((sourceInfo.width * percent) / 100)) : width;
-  const effectiveH = mode === 'percent' && sourceInfo ? Math.max(16, Math.round((sourceInfo.height * percent) / 100)) : height;
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceInfo, mode, width, height, percent, outputFormat, quality]);
+
+  const effectiveW =
+    mode === 'percent' && sourceInfo ? Math.max(16, Math.round((sourceInfo.width * percent) / 100)) : width;
+  const effectiveH =
+    mode === 'percent' && sourceInfo ? Math.max(16, Math.round((sourceInfo.height * percent) / 100)) : height;
+  const selectedFmt = OUTPUT_FORMATS.find((f) => f.mime === outputFormat) || OUTPUT_FORMATS[0];
+  const supportsQuality = outputFormat !== 'image/png';
+
+  const handleSave = async () => {
+    if (!sourceInfo || !resizedBlob) return;
+    const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
+    const filename = formatNamedOutput(
+      outputName,
+      `${base}_${effectiveW}x${effectiveH}`,
+      selectedFmt.ext
+    );
+    const saveRes = await saveAndRecordExport({
+      blob: resizedBlob,
+      filename,
+      toolId: 'img-resizer',
+      toolTitle: 'Dimension Resizer',
+      category: 'image',
+      forceDownload: true,
+    });
+    setSavedExport({
+      blob: resizedBlob,
+      filename: saveRes.filename || filename,
+      savedPath: saveRes.savedPath,
+      note: `${formatBytes(sourceInfo.sizeBytes)} → ${formatBytes(resizedBlob.size)} (${effectiveW}×${effectiveH}).`,
+    });
+  };
 
   return (
     <div className="space-y-4">
@@ -112,7 +174,7 @@ export default function ImageResizerTool() {
             {sourceInfo ? sourceInfo.file.name : 'Choose Image'}
           </span>
           <span className="text-xs text-slate-400 mt-0.5 tabular-nums">
-            {sourceInfo ? `${sourceInfo.width}×${sourceInfo.height} px` : 'Pixels or % scale'}
+            {sourceInfo ? `${sourceInfo.width}×${sourceInfo.height} px · ${formatBytes(sourceInfo.sizeBytes)}` : 'Pixels or % scale'}
           </span>
           <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
         </label>
@@ -218,6 +280,51 @@ export default function ImageResizerTool() {
           </div>
         )}
 
+        <div className="grid grid-cols-3 gap-2">
+          {OUTPUT_FORMATS.map((fmt) => (
+            <button
+              key={fmt.mime}
+              type="button"
+              onClick={() => setOutputFormat(fmt.mime)}
+              className={`min-h-[40px] rounded-2xl text-xs font-bold cursor-pointer ${
+                outputFormat === fmt.mime
+                  ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {fmt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-xs font-bold text-slate-500">Quality</span>
+          <input
+            type="range"
+            min={20}
+            max={100}
+            disabled={!supportsQuality}
+            value={supportsQuality ? quality : 100}
+            onChange={(e) => setQuality(Number(e.target.value))}
+            className="flex-1 accent-[#F43F5E] cursor-pointer disabled:opacity-40"
+          />
+          <span className="text-xs font-mono font-bold tabular-nums w-10 text-right">
+            {supportsQuality ? `${quality}%` : '100%'}
+          </span>
+        </div>
+
+        {sourceInfo && resizedBlob && (
+          <div className="flex items-center justify-between text-xs font-mono bg-slate-50 dark:bg-[#0B0D12] px-4 py-3 rounded-2xl tabular-nums">
+            <span className="text-slate-500">{formatBytes(sourceInfo.sizeBytes)}</span>
+            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+              → {formatBytes(resizedBlob.size)}
+            </span>
+            <span className="text-slate-400">
+              {effectiveW}×{effectiveH}
+            </span>
+          </div>
+        )}
+
         {previewUrl && (
           <div className="rounded-2xl overflow-hidden bg-slate-100 dark:bg-[#0B0D12] max-h-52 flex items-center justify-center p-2">
             <img
@@ -230,23 +337,26 @@ export default function ImageResizerTool() {
         )}
 
         {sourceInfo && resizedBlob && (
-          <button
-            type="button"
-            onClick={() => {
-              const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
-              recordExport({
-                blob: resizedBlob,
-                filename: `${base}_${effectiveW}x${effectiveH}.png`,
-                toolId: 'img-resizer',
-                toolTitle: 'Dimension Resizer',
-                category: 'image',
-              });
-            }}
-            className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
-          >
-            <Download className="w-4 h-4" />
-            Save {effectiveW}×{effectiveH} ({formatBytes(resizedBlob.size)})
-          </button>
+          <>
+            <OutputFileNameInput
+              value={outputName}
+              onChange={setOutputName}
+              extension={selectedFmt.ext}
+              label="Output File Name"
+              placeholder="Enter file name"
+            />
+
+            <button
+              type="button"
+              onClick={handleSave}
+              className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer tabular-nums"
+            >
+              <Download className="w-4 h-4" />
+              Save {effectiveW}×{effectiveH} ({formatBytes(resizedBlob.size)})
+            </button>
+
+            <SavedSharePanel saved={savedExport} />
+          </>
         )}
       </div>
     </div>

@@ -219,15 +219,18 @@ function encodeAudioBufferToMp3Blob(buffer: AudioBuffer, kbps = 128): Blob {
   return new Blob(mp3Parts, { type: 'audio/mpeg' });
 }
 
+export type Mp3Bitrate = 64 | 128 | 192;
+
 /**
  * Encodes an AudioBuffer to a real 16-bit PCM RIFF WAVE Blob or a real MP3 Blob.
  */
 export function encodeAudioBufferToBlob(
   buffer: AudioBuffer,
-  format: 'wav' | 'mp3' = 'wav'
+  format: 'wav' | 'mp3' = 'wav',
+  mp3Kbps: Mp3Bitrate = 128
 ): Blob {
   if (format === 'mp3') {
-    return encodeAudioBufferToMp3Blob(buffer, 128);
+    return encodeAudioBufferToMp3Blob(buffer, mp3Kbps);
   }
   const numChannels = buffer.numberOfChannels;
   const sampleRate = buffer.sampleRate;

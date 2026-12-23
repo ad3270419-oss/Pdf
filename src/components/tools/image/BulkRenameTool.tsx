@@ -2,6 +2,12 @@ import React, { useState } from 'react';
 import JSZip from 'jszip';
 import { Upload, FolderArchive, Sparkles, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 interface QueuedImageFile {
   id: string;
@@ -10,16 +16,19 @@ interface QueuedImageFile {
 }
 
 export default function BulkRenameTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [items, setItems] = useState<QueuedImageFile[]>([]);
   const [prefix, setPrefix] = useState<string>('Scan');
+  const [zipName, setZipName] = useState<string>('');
   const [startNumber, setStartNumber] = useState<number>(1);
   const [zeroPadding, setZeroPadding] = useState<number>(2);
   const [isExporting, setIsExporting] = useState(false);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleBatch = () => {
     hapticTap();
+    setSavedExport(null);
     const mockNames = ['IMG_001.jpg', 'IMG_002.jpg', 'DSC_048.png', 'Shot_19.webp'];
     const generated: QueuedImageFile[] = mockNames.map((name, idx) => {
       const canvas = document.createElement('canvas');
@@ -48,12 +57,14 @@ export default function BulkRenameTool() {
   const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
+    setSavedExport(null);
     const added: QueuedImageFile[] = Array.from(fileList).map((file, idx) => ({
       id: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       file,
       ext: file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : 'jpg',
     }));
     setItems((prev) => [...prev, ...added]);
+    e.target.value = '';
   };
 
   const formatTargetFilename = (index: number, ext: string) => {
@@ -72,7 +83,9 @@ export default function BulkRenameTool() {
 
   const handleExportZip = async () => {
     if (items.length === 0) return;
+    hapticTap();
     setIsExporting(true);
+    setSavedExport(null);
     try {
       const zip = new JSZip();
       for (let i = 0; i < items.length; i++) {
@@ -80,12 +93,24 @@ export default function BulkRenameTool() {
         zip.file(formatTargetFilename(i, item.ext), await item.file.arrayBuffer());
       }
       const zipBlob = await zip.generateAsync({ type: 'blob' });
-      recordExport({
+      const filename = formatNamedOutput(
+        zipName || `${prefix.trim() || 'Scan'}_Batch`,
+        'PocketForge_Batch',
+        '.zip'
+      );
+      const saveRes = await saveAndRecordExport({
         blob: zipBlob,
-        filename: `${prefix.trim() || 'Scan'}_Batch.zip`,
+        filename,
         toolId: 'img-bulkrename',
         toolTitle: 'Bulk Renamer',
         category: 'image',
+        forceDownload: true,
+      });
+      setSavedExport({
+        blob: zipBlob,
+        filename: saveRes.filename || filename,
+        savedPath: saveRes.savedPath,
+        note: `Packed ${items.length} renamed image(s).`,
       });
     } finally {
       setIsExporting(false);
@@ -185,6 +210,14 @@ export default function BulkRenameTool() {
               ))}
             </div>
 
+            <OutputFileNameInput
+              value={zipName}
+              onChange={setZipName}
+              extension=".zip"
+              label="ZIP File Name"
+              placeholder={`${prefix.trim() || 'Scan'}_Batch`}
+            />
+
             <button
               type="button"
               disabled={isExporting}
@@ -192,8 +225,10 @@ export default function BulkRenameTool() {
               className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer"
             >
               <FolderArchive className="w-4 h-4" />
-              {isExporting ? 'Zipping...' : `Export ${items.length} Files (.ZIP)`}
+              {isExporting ? 'Zipping...' : `Save ${items.length} Files (.ZIP)`}
             </button>
+
+            <SavedSharePanel saved={savedExport} />
           </>
         )}
       </div>

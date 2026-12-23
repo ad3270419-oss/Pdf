@@ -1,7 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
-import { Upload, Download, Sparkles, CheckCircle2, AlertCircle, Share2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FilePlus2,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   createSamplePdfFile,
   mergePdfFiles,
@@ -14,7 +25,6 @@ import {
   imagesToPdfDocument,
   pdfBytesToBlob,
 } from '../../../utils/pdf/pdfUtils';
-import { shareFile } from '../../../utils/nativeSave';
 import {
   PdfCompressionLevel,
   PdfToolError,
@@ -29,6 +39,12 @@ import {
 } from '../../../utils/pdf/pdfEngine';
 import { formatBytes } from '../../../utils/image/imageUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 export type PdfToolId =
   | 'pdf-merge'
@@ -61,10 +77,65 @@ const COMPRESSION_OPTIONS: { id: PdfCompressionLevel; label: string; hint: strin
   { id: 'small', label: 'Smallest', hint: 'Lowest file size' },
 ];
 
+const MAX_SIZE_OPTIONS: { value: number | null; label: string }[] = [
+  { value: null, label: 'No limit' },
+  { value: 200, label: '200 KB' },
+  { value: 500, label: '500 KB' },
+  { value: 1024, label: '1 MB' },
+  { value: 2048, label: '2 MB' },
+];
+
+const IMAGE_SCALE_OPTIONS: { id: 'small' | 'balanced' | 'high'; label: string; scale: number; quality: number }[] = [
+  { id: 'small', label: 'Small', scale: 1.0, quality: 0.72 },
+  { id: 'balanced', label: 'Balanced', scale: 1.5, quality: 0.88 },
+  { id: 'high', label: 'High', scale: 2.0, quality: 0.95 },
+];
+
+function getDefaultBaseName(toolId: PdfToolId, primaryName: string, fileCount: number): string {
+  const base = primaryName.replace(/\.[^.]+$/, '');
+  switch (toolId) {
+    case 'pdf-merge':
+      return `Merged_${fileCount}_PDFs`;
+    case 'pdf-rotate':
+      return `${base}_Rotated`;
+    case 'pdf-watermark':
+      return `${base}_Watermarked`;
+    case 'pdf-pagenumbers':
+      return `${base}_Numbered`;
+    case 'pdf-split':
+      return `${base}_Split`;
+    case 'pdf-rearrange':
+      return `${base}_Reordered`;
+    case 'pdf-signature':
+      return `${base}_Signed`;
+    case 'pdf-metadata':
+      return `${base}_Meta`;
+    case 'pdf-to-text':
+      return base;
+    case 'pdf-to-image':
+      return `${base}_Images`;
+    case 'pdf-extract-images':
+      return `${base}_ExtractedImages`;
+    case 'pdf-grayscale':
+      return `${base}_Grayscale`;
+    case 'pdf-compress':
+      return `${base}_Compressed`;
+    case 'pdf-repair':
+      return `${base}_Repaired`;
+    case 'pdf-protect':
+      return `${base}_Protected`;
+    case 'pdf-unlock':
+      return `${base}_Unlocked`;
+    default:
+      return base;
+  }
+}
+
 export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
   const { settings, saveAndRecordExport, hapticTap } = useAppContext();
 
   const [files, setFiles] = useState<File[]>([]);
+  const [outputName, setOutputName] = useState<string>('');
   const [pageCount, setPageCount] = useState<number>(0);
   const [rotationAngle, setRotationAngle] = useState<90 | 180 | 270>(90);
   const [watermarkText, setWatermarkText] = useState<string>('CONFIDENTIAL');
@@ -74,18 +145,49 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
   const [pageOrderText, setPageOrderText] = useState<string>('1, 2, 3');
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [compressLevel, setCompressLevel] = useState<PdfCompressionLevel>('balanced');
+  const [targetMaxKb, setTargetMaxKb] = useState<number | null>(null);
   const [imageFormat, setImageFormat] = useState<'png' | 'jpeg'>('png');
+  const [imageSizePreset, setImageSizePreset] = useState<'small' | 'balanced' | 'high'>('balanced');
   const [metaTitle, setMetaTitle] = useState<string>('');
   const [metaAuthor, setMetaAuthor] = useState<string>(settings.defaultAuthor || '');
   const [extractedText, setExtractedText] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
-  const [lastExport, setLastExport] = useState<{ blob: Blob; filename: string } | null>(null);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
+  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+  const [previewIndex, setPreviewIndex] = useState<number>(0);
+
+  const previewUrlsRef = useRef<string[]>([]);
+  previewUrlsRef.current = previewUrls;
+
+  useEffect(() => {
+    return () => {
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  const clearPreview = () => {
+    setPreviewUrls((prev) => {
+      prev.forEach((url) => URL.revokeObjectURL(url));
+      return [];
+    });
+    setPreviewIndex(0);
+  };
 
   const isMultiFile = toolId === 'pdf-merge' || toolId === 'image-to-pdf';
   const isImageInput = toolId === 'image-to-pdf';
+
+  const outputExtension = (() => {
+    if (toolId === 'pdf-to-text') return '.txt';
+    if (toolId === 'pdf-to-image') {
+      if (pageCount === 1) return imageFormat === 'jpeg' ? '.jpg' : '.png';
+      return '.zip';
+    }
+    if (toolId === 'pdf-extract-images') return '.zip';
+    return '.pdf';
+  })();
 
   const inspectPdfFile = async (file: File) => {
     try {
@@ -101,35 +203,27 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
     }
   };
 
-  const handleLoadSample = async () => {
-    hapticTap();
-    setStatusMessage(null);
+  const resetFeedback = () => {
+    setInfoMessage(null);
     setErrorMessage(null);
     setExtractedText(null);
-    if (isImageInput) {
-      const canvas = document.createElement('canvas');
-      canvas.width = 800;
-      canvas.height = 1050;
-      const ctx = canvas.getContext('2d')!;
-      ctx.fillStyle = '#0F172A';
-      ctx.fillRect(0, 0, 800, 1050);
-      ctx.fillStyle = '#F8FAFC';
-      ctx.font = 'bold 42px sans-serif';
-      ctx.fillText('Sample Page #1', 80, 480);
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        setFiles([new File([blob], 'Sample_Page_01.jpg', { type: 'image/jpeg' })]);
-      }, 'image/jpeg');
-      return;
-    }
+    setSavedExport(null);
+    clearPreview();
+  };
+
+  const handleLoadSample = async () => {
+    hapticTap();
+    resetFeedback();
 
     const f1 = await createSamplePdfFile('Document_A.pdf');
     if (toolId === 'pdf-merge') {
       const f2 = await createSamplePdfFile('Document_B.pdf');
       setFiles([f1, f2]);
       setPageCount(6);
+      setOutputName(getDefaultBaseName(toolId, f1.name, 2));
     } else {
       setFiles([f1]);
+      setOutputName(getDefaultBaseName(toolId, f1.name, 1));
       await inspectPdfFile(f1);
     }
   };
@@ -137,30 +231,75 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = e.target.files;
     if (!list || list.length === 0) return;
-    setStatusMessage(null);
-    setErrorMessage(null);
-    setExtractedText(null);
+    resetFeedback();
     const arr = Array.from(list);
-    setFiles(arr);
-    if (!isImageInput && arr[0]) {
-      await inspectPdfFile(arr[0]);
+    if (toolId === 'pdf-merge') {
+      setFiles((prev) => {
+        const next = [...prev, ...arr];
+        if (!outputName.trim()) {
+          setOutputName(getDefaultBaseName(toolId, next[0].name, next.length));
+        }
+        return next;
+      });
+    } else {
+      setFiles(arr);
+      if (arr[0]) {
+        setOutputName(getDefaultBaseName(toolId, arr[0].name, arr.length));
+        if (!isImageInput) {
+          await inspectPdfFile(arr[0]);
+        }
+      }
     }
+    e.target.value = '';
   };
 
-  const saveAndLog = (blob: Blob, filename: string, message: string) => {
-    setLastExport({ blob, filename });
-    void saveAndRecordExport({
+  const moveMergeFile = (idx: number, delta: -1 | 1) => {
+    hapticTap();
+    setFiles((prev) => {
+      const target = idx + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
+  const saveAndShow = async (
+    blob: Blob,
+    filename: string,
+    note?: string,
+    buildPdfPreview = false
+  ) => {
+    const saveRes = await saveAndRecordExport({
       blob,
       filename,
       toolId,
       toolTitle,
       category: 'pdf',
-    }).then((res) => {
-      if (res.ok && res.savedPath) {
-        setStatusMessage(`${message} Saved to ${res.savedPath}.`);
-      }
+      forceDownload: true,
     });
-    setStatusMessage(message);
+    const finalName = saveRes.filename || filename;
+    setSavedExport({
+      blob,
+      filename: finalName,
+      savedPath: saveRes.savedPath,
+      note,
+    });
+
+    if (buildPdfPreview) {
+      setProgressText('Building preview...');
+      try {
+        const rendered = await renderPdfPagesToImages(
+          new File([blob], finalName, { type: 'application/pdf' }),
+          { format: 'jpeg', scale: 1.0, quality: 0.78 }
+        );
+        setPreviewUrls(rendered.pages.map((p) => URL.createObjectURL(p.blob)));
+        setPreviewIndex(0);
+      } catch {
+        // Preview is optional if device runs short on memory
+      }
+    }
   };
 
   const reportProgress = (current: number, total: number) => {
@@ -169,37 +308,56 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
 
   const handleExecute = async () => {
     if (files.length === 0) return;
+    hapticTap();
     setIsProcessing(true);
-    setStatusMessage(null);
+    setInfoMessage(null);
     setErrorMessage(null);
     setProgressText(null);
-    setLastExport(null);
+    setSavedExport(null);
+    clearPreview();
 
     try {
       const primary = files[0];
-      const baseName = primary.name.replace(/\.[^.]+$/, '');
+      const fallbackBase = getDefaultBaseName(toolId, primary.name, files.length);
+      const chosenName = (ext: string) => formatNamedOutput(outputName, fallbackBase, ext);
 
       if (toolId === 'image-to-pdf') {
         const out = await imagesToPdfDocument(files);
-        saveAndLog(pdfBytesToBlob(out), `${baseName}.pdf`, `Combined ${files.length} image(s) into a PDF.`);
+        await saveAndShow(
+          pdfBytesToBlob(out),
+          chosenName('.pdf'),
+          `Combined ${files.length} image(s).`,
+          true
+        );
       } else if (toolId === 'pdf-merge') {
         const out = await mergePdfFiles(files);
-        saveAndLog(pdfBytesToBlob(out), `Merged_${files.length}.pdf`, `Merged ${files.length} files.`);
+        await saveAndShow(
+          pdfBytesToBlob(out),
+          chosenName('.pdf'),
+          `Merged ${files.length} files.`,
+          true
+        );
       } else if (toolId === 'pdf-rotate') {
         const out = await rotatePdfPages(primary, rotationAngle);
-        saveAndLog(pdfBytesToBlob(out), `${baseName}_${rotationAngle}deg.pdf`, `Rotated +${rotationAngle}°.`);
+        await saveAndShow(
+          pdfBytesToBlob(out),
+          chosenName('.pdf'),
+          `Rotated +${rotationAngle}°.`,
+          true
+        );
       } else if (toolId === 'pdf-watermark') {
         const out = await stampWatermarkOnPdf(primary, watermarkText);
-        saveAndLog(pdfBytesToBlob(out), `${baseName}_Watermarked.pdf`, 'Watermark applied.');
+        await saveAndShow(pdfBytesToBlob(out), chosenName('.pdf'), 'Watermark applied.', true);
       } else if (toolId === 'pdf-pagenumbers') {
         const out = await addPageNumbersToPdf(primary, 'bottom-center');
-        saveAndLog(pdfBytesToBlob(out), `${baseName}_Numbered.pdf`, 'Page numbers added.');
+        await saveAndShow(pdfBytesToBlob(out), chosenName('.pdf'), 'Page numbers added.', true);
       } else if (toolId === 'pdf-split') {
         const out = await splitPdfRange(primary, splitStart, splitEnd);
-        saveAndLog(
+        await saveAndShow(
           pdfBytesToBlob(out),
-          `${baseName}_p${splitStart}-${splitEnd}.pdf`,
-          `Extracted pages ${splitStart}–${splitEnd}.`
+          chosenName('.pdf'),
+          `Extracted pages ${splitStart}–${splitEnd}.`,
+          true
         );
       } else if (toolId === 'pdf-rearrange') {
         const order = pageOrderText
@@ -207,7 +365,7 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           .map((s) => parseInt(s.trim(), 10))
           .filter((n) => !Number.isNaN(n));
         const out = await rearrangePdfPages(primary, order);
-        saveAndLog(pdfBytesToBlob(out), `${baseName}_Reordered.pdf`, 'Pages reordered.');
+        await saveAndShow(pdfBytesToBlob(out), chosenName('.pdf'), 'Pages reordered.', true);
       } else if (toolId === 'pdf-signature') {
         const bytes = await primary.arrayBuffer();
         const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
@@ -221,40 +379,49 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           color: rgb(0.06, 0.24, 0.58),
         });
         const out = await doc.save();
-        saveAndLog(pdfBytesToBlob(out), `${baseName}_Signed.pdf`, 'Signature stamped.');
+        await saveAndShow(pdfBytesToBlob(out), chosenName('.pdf'), 'Signature stamped.', true);
       } else if (toolId === 'pdf-metadata') {
         const out = await updatePdfMetadata(primary, {
-          title: metaTitle || baseName,
+          title: metaTitle || fallbackBase,
           author: metaAuthor || settings.defaultAuthor || 'PocketForge',
           subject: 'Processed locally',
           keywords: 'pocketforge',
         });
-        saveAndLog(pdfBytesToBlob(out), `${baseName}_Meta.pdf`, 'Metadata updated.');
+        await saveAndShow(pdfBytesToBlob(out), chosenName('.pdf'), 'Details updated.', false);
       } else if (toolId === 'pdf-to-text') {
         setProgressText('Reading text from PDF...');
         const result = await extractTextFromPdf(primary, passwordInput || undefined);
         setExtractedText(result.text);
         if (!result.hasText) {
-          setStatusMessage(
+          setInfoMessage(
             `Checked ${result.pageCount} page(s), but no selectable text was found (this may be a scanned PDF).`
           );
         } else {
-          saveAndLog(
+          await saveAndShow(
             new Blob([result.text], { type: 'text/plain;charset=utf-8' }),
-            `${baseName}.txt`,
-            `Extracted text from ${result.pageCount} page(s).`
+            chosenName('.txt'),
+            `Extracted text from ${result.pageCount} page(s).`,
+            false
           );
         }
       } else if (toolId === 'pdf-to-image') {
+        const preset =
+          IMAGE_SCALE_OPTIONS.find((p) => p.id === imageSizePreset) || IMAGE_SCALE_OPTIONS[1];
         const result = await renderPdfPagesToImages(primary, {
           format: imageFormat,
-          scale: 1.75,
-          quality: 0.92,
+          scale: preset.scale,
+          quality: preset.quality,
           onProgress: reportProgress,
         });
         if (result.pages.length === 1) {
           const single = result.pages[0];
-          saveAndLog(single.blob, single.filename, `Saved page 1 as ${imageFormat.toUpperCase()}.`);
+          const ext = imageFormat === 'jpeg' ? '.jpg' : '.png';
+          await saveAndShow(
+            single.blob,
+            chosenName(ext),
+            `Saved page 1 as ${imageFormat.toUpperCase()}.`,
+            false
+          );
         } else {
           setProgressText('Packing images into ZIP...');
           const zip = new JSZip();
@@ -262,10 +429,11 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             zip.file(page.filename, page.blob);
           }
           const zipBlob = await zip.generateAsync({ type: 'blob' });
-          saveAndLog(
+          await saveAndShow(
             zipBlob,
-            `${baseName}_Images.zip`,
-            `Saved ${result.pages.length} page image(s) as ZIP.`
+            chosenName('.zip'),
+            `Saved ${result.pages.length} page image(s) as ZIP.`,
+            false
           );
         }
       } else if (toolId === 'pdf-extract-images') {
@@ -275,10 +443,15 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           reportProgress
         );
         if (result.images.length === 0) {
-          setStatusMessage('No embedded photos or images were found inside this PDF.');
+          setInfoMessage('No embedded photos or images were found inside this PDF.');
         } else if (result.images.length === 1) {
           const only = result.images[0];
-          saveAndLog(only.blob, only.filename, `Extracted 1 image (${only.width}×${only.height}).`);
+          await saveAndShow(
+            only.blob,
+            chosenName('.png'),
+            `Extracted 1 image (${only.width}×${only.height}).`,
+            false
+          );
         } else {
           setProgressText('Packing extracted images into ZIP...');
           const zip = new JSZip();
@@ -286,59 +459,69 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             zip.file(img.filename, img.blob);
           }
           const zipBlob = await zip.generateAsync({ type: 'blob' });
-          saveAndLog(
+          await saveAndShow(
             zipBlob,
-            `${baseName}_ExtractedImages.zip`,
-            `Extracted ${result.images.length} image(s) as ZIP.`
+            chosenName('.zip'),
+            `Extracted ${result.images.length} image(s) as ZIP.`,
+            false
           );
         }
       } else if (toolId === 'pdf-grayscale') {
         const result = await convertPdfToGrayscale(primary, reportProgress);
-        saveAndLog(
+        await saveAndShow(
           pdfBytesToBlob(result.bytes),
-          `${baseName}_Grayscale.pdf`,
-          `Converted ${result.pageCount} page(s) to black and white.`
+          chosenName('.pdf'),
+          `Converted ${result.pageCount} page(s) to black and white.`,
+          true
         );
       } else if (toolId === 'pdf-compress') {
-        const result = await compressPdf(primary, compressLevel, reportProgress);
+        const result = await compressPdf(primary, compressLevel, reportProgress, targetMaxKb);
         const savedPct =
           result.originalBytes > 0
             ? Math.max(
                 0,
-                Math.round(((result.originalBytes - result.bytes.byteLength) / result.originalBytes) * 100)
+                Math.round(
+                  ((result.originalBytes - result.bytes.byteLength) / result.originalBytes) * 100
+                )
               )
             : 0;
-        const msg =
+        let note =
           result.bytes.byteLength < result.originalBytes
             ? `Shrunk ${formatBytes(result.originalBytes)} → ${formatBytes(result.bytes.byteLength)} (${savedPct}% smaller).`
             : `Already compact (${formatBytes(result.bytes.byteLength)}). Saved clean copy.`;
-        saveAndLog(pdfBytesToBlob(result.bytes), `${baseName}_Compressed.pdf`, msg);
+        if (targetMaxKb && !result.reachedTarget) {
+          note += ` Slightly above ${targetMaxKb >= 1024 ? `${targetMaxKb / 1024} MB` : `${targetMaxKb} KB`} limit.`;
+        }
+        await saveAndShow(pdfBytesToBlob(result.bytes), chosenName('.pdf'), note, true);
       } else if (toolId === 'pdf-repair') {
         const result = await repairPdf(primary, reportProgress);
         const methodNote =
           result.method === 'visual' ? 'rebuilt visually' : 'structure rebuilt';
-        saveAndLog(
+        await saveAndShow(
           pdfBytesToBlob(result.bytes),
-          `${baseName}_Repaired.pdf`,
-          `Repaired ${result.recoveredPages} of ${result.totalPages} page(s) (${methodNote}).`
+          chosenName('.pdf'),
+          `Repaired ${result.recoveredPages} of ${result.totalPages} page(s) (${methodNote}).`,
+          true
         );
       } else if (toolId === 'pdf-protect') {
         setProgressText('Locking PDF with password...');
         const protectedBytes = await protectPdf(primary, passwordInput);
-        saveAndLog(
+        await saveAndShow(
           pdfBytesToBlob(protectedBytes),
-          `${baseName}_Protected.pdf`,
-          'PDF locked with password protection.'
+          chosenName('.pdf'),
+          'Locked with strong password protection.',
+          false
         );
       } else if (toolId === 'pdf-unlock') {
         const result = await unlockPdf(primary, passwordInput, reportProgress);
         if (!result.wasEncrypted) {
-          setStatusMessage('This PDF is not password-protected — no unlock needed.');
+          setInfoMessage('This PDF is not password-protected — no unlock needed.');
         } else {
-          saveAndLog(
+          await saveAndShow(
             pdfBytesToBlob(result.bytes),
-            `${baseName}_Unlocked.pdf`,
-            `Unlocked ${result.pageCount} page(s) and removed password.`
+            chosenName('.pdf'),
+            `Unlocked ${result.pageCount} page(s) and removed password.`,
+            true
           );
         }
       }
@@ -360,21 +543,29 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
 
   return (
     <div className="space-y-4">
-      {/* Minimal File Picker Card */}
+      {/* File Picker Card */}
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
         <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 hover:border-[#F43F5E] transition-colors cursor-pointer bg-slate-50/50 dark:bg-[#0B0D12]/50 text-center">
-          <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />
+          {toolId === 'pdf-merge' && files.length > 0 ? (
+            <FilePlus2 className="w-6 h-6 text-[#F43F5E] mb-2" />
+          ) : (
+            <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />
+          )}
           <span className="text-sm font-bold text-slate-900 dark:text-white truncate max-w-full">
-            {files.length > 0
-              ? files.length === 1
+            {toolId === 'pdf-merge'
+              ? files.length > 0
+                ? 'Add More PDFs'
+                : 'Choose PDFs to Merge'
+              : files.length > 0
                 ? files[0].name
-                : `${files.length} files selected`
-              : isImageInput
-                ? 'Choose Images'
                 : 'Choose PDF'}
           </span>
           <span className="text-xs text-slate-400 mt-0.5 tabular-nums">
-            {files.length > 0 && pageCount > 0 ? `${pageCount} pages` : 'Tap to browse storage'}
+            {toolId === 'pdf-merge' && files.length > 0
+              ? `${files.length} files selected`
+              : files.length > 0 && pageCount > 0
+                ? `${pageCount} pages · ${formatBytes(files[0].size)}`
+                : 'Tap to browse storage'}
           </span>
           <input
             type="file"
@@ -396,6 +587,60 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           </button>
         )}
       </div>
+
+      {/* Merge PDF Reorder List */}
+      {toolId === 'pdf-merge' && files.length > 0 && (
+        <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
+              Merge Order
+            </span>
+            <span className="text-[11px] text-slate-400">Use arrows to reorder</span>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {files.map((f, idx) => (
+              <div key={`${f.name}-${idx}`} className="py-2 flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-xl bg-rose-50 dark:bg-rose-500/15 text-rose-500 text-xs font-mono font-bold flex items-center justify-center shrink-0">
+                  {idx + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {f.name}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {formatBytes(f.size)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => moveMergeFile(idx, -1)}
+                    className="p-2 rounded-xl text-slate-500 hover:text-slate-900 disabled:opacity-25 cursor-pointer"
+                  >
+                    <ArrowUp className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === files.length - 1}
+                    onClick={() => moveMergeFile(idx, 1)}
+                    className="p-2 rounded-xl text-slate-500 hover:text-slate-900 disabled:opacity-25 cursor-pointer"
+                  >
+                    <ArrowDown className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    className="p-2 rounded-xl text-rose-400 hover:text-rose-600 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Contextual Controls */}
       {files.length > 0 && (
@@ -420,41 +665,82 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           )}
 
           {toolId === 'pdf-compress' && (
-            <div className="grid grid-cols-3 gap-2">
-              {COMPRESSION_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setCompressLevel(opt.id)}
-                  className={`p-2.5 rounded-2xl text-center cursor-pointer transition-colors ${
-                    compressLevel === opt.id
-                      ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <div className="text-xs font-bold">{opt.label}</div>
-                  <div className="text-[10px] opacity-75 mt-0.5 leading-tight">{opt.hint}</div>
-                </button>
-              ))}
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                {COMPRESSION_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCompressLevel(opt.id)}
+                    className={`p-2.5 rounded-2xl text-center cursor-pointer transition-colors ${
+                      compressLevel === opt.id
+                        ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">{opt.label}</div>
+                    <div className="text-[10px] opacity-75 mt-0.5 leading-tight">{opt.hint}</div>
+                  </button>
+                ))}
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase px-1">
+                  Target Max Size (Optional)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {MAX_SIZE_OPTIONS.map((opt) => (
+                    <button
+                      key={String(opt.value)}
+                      type="button"
+                      onClick={() => setTargetMaxKb(opt.value)}
+                      className={`px-3 py-2 rounded-xl text-[11px] font-bold cursor-pointer transition-colors ${
+                        targetMaxKb === opt.value
+                          ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 
           {toolId === 'pdf-to-image' && (
-            <div className="grid grid-cols-2 gap-2">
-              {(['png', 'jpeg'] as const).map((fmt) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  onClick={() => setImageFormat(fmt)}
-                  className={`min-h-[44px] rounded-2xl text-xs font-bold cursor-pointer ${
-                    imageFormat === fmt
-                      ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {fmt === 'png' ? 'PNG (Sharper)' : 'JPG (Smaller)'}
-                </button>
-              ))}
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                {(['png', 'jpeg'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => setImageFormat(fmt)}
+                    className={`min-h-[44px] rounded-2xl text-xs font-bold cursor-pointer ${
+                      imageFormat === fmt
+                        ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {fmt === 'png' ? 'PNG (Sharper)' : 'JPG (Smaller)'}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {IMAGE_SCALE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setImageSizePreset(opt.id)}
+                    className={`min-h-[40px] rounded-2xl text-xs font-bold cursor-pointer ${
+                      imageSizePreset === opt.id
+                        ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -559,6 +845,15 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             </div>
           )}
 
+          {/* Output File Name */}
+          <OutputFileNameInput
+            value={outputName}
+            onChange={setOutputName}
+            extension={outputExtension}
+            label="Output File Name"
+            placeholder="Enter file name"
+          />
+
           {extractedText && (
             <pre className="p-3.5 rounded-2xl bg-slate-100 dark:bg-[#0B0D12] text-xs font-mono text-slate-700 dark:text-slate-300 overflow-x-auto max-h-64 overflow-y-auto whitespace-pre-wrap">
               {extractedText}
@@ -572,10 +867,9 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             </div>
           )}
 
-          {statusMessage && (
-            <div className="flex items-start gap-2 text-xs text-emerald-600 dark:text-emerald-400 font-bold">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{statusMessage}</span>
+          {infoMessage && (
+            <div className="text-xs text-amber-600 dark:text-amber-400 font-semibold bg-amber-50 dark:bg-amber-500/10 p-3 rounded-2xl">
+              {infoMessage}
             </div>
           )}
 
@@ -586,25 +880,52 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            {isProcessing ? progressText || 'Processing...' : `${toolTitle}`}
+            {isProcessing ? progressText || 'Processing...' : `${toolTitle} & Save`}
           </button>
 
-          {lastExport && !isProcessing && (
-            <button
-              type="button"
-              onClick={() => {
-                hapticTap();
-                void shareFile(lastExport.blob, lastExport.filename).then((res) => {
-                  if (!res.ok && res.method === 'error') {
-                    setErrorMessage(res.message || 'Could not share this file.');
-                  }
-                });
-              }}
-              className="w-full min-h-[46px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-2 active:scale-[0.985] transition-all cursor-pointer"
-            >
-              <Share2 className="w-4 h-4 text-[#F43F5E]" />
-              Share {lastExport.filename}
-            </button>
+          <SavedSharePanel saved={savedExport} />
+        </div>
+      )}
+
+      {/* Finished PDF Preview */}
+      {previewUrls.length > 0 && (
+        <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
+              PDF Preview
+            </span>
+            <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+              Page {previewIndex + 1} of {previewUrls.length}
+            </span>
+          </div>
+          <div className="rounded-2xl bg-slate-100 dark:bg-[#0B0D12] p-3 flex items-center justify-center min-h-[220px]">
+            <img
+              src={previewUrls[previewIndex]}
+              alt={`PDF page ${previewIndex + 1}`}
+              className="max-h-[380px] w-auto rounded-lg shadow-md border border-slate-200/80 dark:border-slate-800"
+            />
+          </div>
+          {previewUrls.length > 1 && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={previewIndex === 0}
+                onClick={() => setPreviewIndex((p) => Math.max(0, p - 1))}
+                className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={previewIndex >= previewUrls.length - 1}
+                onClick={() => setPreviewIndex((p) => Math.min(previewUrls.length - 1, p + 1))}
+                className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
+              >
+                Next
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
           )}
         </div>
       )}

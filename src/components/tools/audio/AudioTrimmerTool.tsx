@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Upload, Play, Square, Scissors, Sparkles } from 'lucide-react';
 import {
+  Mp3Bitrate,
   decodeAudioFile,
   createDemoAudioBuffer,
   extractWaveformPeaks,
@@ -10,18 +11,33 @@ import {
   getAudioContext,
 } from '../../../utils/audio/audioUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
+
+const MP3_QUALITY_OPTIONS: { kbps: Mp3Bitrate; label: string; hint: string }[] = [
+  { kbps: 64, label: '64 kbps', hint: 'Smallest' },
+  { kbps: 128, label: '128 kbps', hint: 'Standard' },
+  { kbps: 192, label: '192 kbps', hint: 'High' },
+];
 
 export default function AudioTrimmerTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
   const [trackName, setTrackName] = useState<string>('');
+  const [outputName, setOutputName] = useState<string>('');
   const [peaks, setPeaks] = useState<number[]>([]);
   const [startSec, setStartSec] = useState<number>(0);
   const [endSec, setEndSec] = useState<number>(5);
-  const [exportFormat, setExportFormat] = useState<'wav' | 'mp3'>('wav');
+  const [exportFormat, setExportFormat] = useState<'wav' | 'mp3'>('mp3');
+  const [mp3Kbps, setMp3Kbps] = useState<Mp3Bitrate>(128);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playheadSec, setPlayheadSec] = useState<number>(0);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
@@ -49,8 +65,10 @@ export default function AudioTrimmerTool() {
 
   const applyLoadedBuffer = (buf: AudioBuffer, name: string) => {
     stopPlayback();
+    setSavedExport(null);
     setAudioBuffer(buf);
     setTrackName(name);
+    setOutputName(`${name.replace(/\.[^.]+$/, '')}_Trimmed`);
     setPeaks(extractWaveformPeaks(buf, 72));
     setStartSec(Number((buf.duration * 0.1).toFixed(2)));
     setEndSec(Number((buf.duration * 0.85).toFixed(2)));
@@ -114,17 +132,29 @@ export default function AudioTrimmerTool() {
     }
   };
 
-  const handleExportClip = () => {
+  const handleExportClip = async () => {
     if (!audioBuffer) return;
+    hapticTap();
+    setSavedExport(null);
     const sliced = sliceAudioBuffer(audioBuffer, startSec, endSec);
-    const blob = encodeAudioBufferToBlob(sliced, exportFormat);
+    const blob = encodeAudioBufferToBlob(sliced, exportFormat, mp3Kbps);
     const base = (trackName || 'Audio').replace(/\.[^.]+$/, '');
-    recordExport({
+    const filename = formatNamedOutput(outputName, `${base}_trim`, `.${exportFormat}`);
+    const saveRes = await saveAndRecordExport({
       blob,
-      filename: `${base}_trim.${exportFormat}`,
+      filename,
       toolId: 'audio-trimmer',
       toolTitle: 'Audio Trimmer',
       category: 'audio',
+      forceDownload: true,
+    });
+    setSavedExport({
+      blob,
+      filename: saveRes.filename || filename,
+      savedPath: saveRes.savedPath,
+      note: `Clip length: ${formatDuration(Math.max(0, endSec - startSec))}${
+        exportFormat === 'mp3' ? ` · ${mp3Kbps} kbps MP3` : ' · WAV'
+      }.`,
     });
   };
 
@@ -247,7 +277,7 @@ export default function AudioTrimmerTool() {
             </button>
 
             <div className="flex items-center gap-1.5">
-              {(['wav', 'mp3'] as const).map((fmt) => (
+              {(['mp3', 'wav'] as const).map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
@@ -264,14 +294,44 @@ export default function AudioTrimmerTool() {
             </div>
           </div>
 
+          {exportFormat === 'mp3' && (
+            <div className="grid grid-cols-3 gap-2">
+              {MP3_QUALITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.kbps}
+                  type="button"
+                  onClick={() => setMp3Kbps(opt.kbps)}
+                  className={`p-2 rounded-2xl text-center cursor-pointer transition-colors ${
+                    mp3Kbps === opt.kbps
+                      ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold">{opt.label}</div>
+                  <div className="text-[10px] opacity-75">{opt.hint}</div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <OutputFileNameInput
+            value={outputName}
+            onChange={setOutputName}
+            extension={`.${exportFormat}`}
+            label="Output File Name"
+            placeholder="Enter file name"
+          />
+
           <button
             type="button"
             onClick={handleExportClip}
             className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer"
           >
             <Scissors className="w-4 h-4" />
-            Export {exportFormat.toUpperCase()}
+            Save {exportFormat.toUpperCase()}
           </button>
+
+          <SavedSharePanel saved={savedExport} />
         </div>
       )}
     </div>

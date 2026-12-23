@@ -1,10 +1,17 @@
-import React, { useState } from 'react';
-import { Upload, Download } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Download, Upload } from 'lucide-react';
 import { generatePdfFromText, pdfBytesToBlob, TextToPdfConfig } from '../../../utils/pdf/pdfUtils';
+import { renderPdfPagesToImages } from '../../../utils/pdf/pdfEngine';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 export default function TextToPdfTool() {
-  const { settings, recordExport } = useAppContext();
+  const { settings, saveAndRecordExport, hapticTap } = useAppContext();
 
   const [config, setConfig] = useState<TextToPdfConfig>({
     title: '',
@@ -16,36 +23,87 @@ export default function TextToPdfTool() {
     fontFamily: 'Helvetica',
     includeHeaderFooter: true,
   });
+  const [outputName, setOutputName] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
+  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+  const [previewIndex, setPreviewIndex] = useState<number>(0);
+
+  const previewUrlsRef = useRef<string[]>([]);
+  previewUrlsRef.current = previewUrls;
+
+  useEffect(() => {
+    return () => {
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  const clearPreview = () => {
+    setPreviewUrls((prev) => {
+      prev.forEach((url) => URL.revokeObjectURL(url));
+      return [];
+    });
+    setPreviewIndex(0);
+  };
 
   const handleTxtUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
+    const base = file.name.replace(/\.[^.]+$/, '');
     setConfig((prev) => ({
       ...prev,
-      title: file.name.replace(/\.[^.]+$/, ''),
+      title: base,
       bodyText: text,
     }));
+    setOutputName(base);
+    setSavedExport(null);
+    clearPreview();
   };
 
   const handleGenerate = async () => {
     if (!config.bodyText.trim()) return;
+    hapticTap();
     setIsGenerating(true);
+    setSavedExport(null);
+    clearPreview();
+
     try {
       const pdfBytes = await generatePdfFromText({
         ...config,
         author: settings.defaultAuthor,
       });
       const blob = pdfBytesToBlob(pdfBytes);
-      const safeName = (config.title.trim() || 'Notes').replace(/[^a-zA-Z0-9_-]+/g, '_');
-      recordExport({
+      const filename = formatNamedOutput(
+        outputName || config.title,
+        'PocketForge_Notes',
+        '.pdf'
+      );
+      const saveRes = await saveAndRecordExport({
         blob,
-        filename: `${safeName}.pdf`,
+        filename,
         toolId: 'pdf-text-to-pdf',
         toolTitle: 'Text to PDF',
         category: 'pdf',
+        forceDownload: true,
       });
+      const finalName = saveRes.filename || filename;
+      setSavedExport({
+        blob,
+        filename: finalName,
+        savedPath: saveRes.savedPath,
+      });
+
+      try {
+        const rendered = await renderPdfPagesToImages(
+          new File([blob], finalName, { type: 'application/pdf' }),
+          { format: 'jpeg', scale: 1.0, quality: 0.78 }
+        );
+        setPreviewUrls(rendered.pages.map((p) => URL.createObjectURL(p.blob)));
+        setPreviewIndex(0);
+      } catch {
+        // Skip preview gracefully if memory is low
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -58,7 +116,13 @@ export default function TextToPdfTool() {
           <input
             type="text"
             value={config.title}
-            onChange={(e) => setConfig((prev) => ({ ...prev, title: e.target.value }))}
+            onChange={(e) => {
+              const nextTitle = e.target.value;
+              setConfig((prev) => ({ ...prev, title: nextTitle }));
+              if (!outputName || outputName === config.title) {
+                setOutputName(nextTitle);
+              }
+            }}
             placeholder="Document title"
             className="flex-1 px-4 py-2.5 rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 text-sm font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
@@ -84,6 +148,14 @@ export default function TextToPdfTool() {
       </div>
 
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-4">
+        <OutputFileNameInput
+          value={outputName}
+          onChange={setOutputName}
+          extension=".pdf"
+          label="PDF File Name"
+          placeholder="My_Notes"
+        />
+
         <div className="grid grid-cols-2 gap-2.5">
           <select
             value={config.fontFamily}
@@ -139,9 +211,53 @@ export default function TextToPdfTool() {
           className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer disabled:opacity-40"
         >
           <Download className="w-4 h-4" />
-          {isGenerating ? 'Creating PDF...' : 'Save PDF'}
+          {isGenerating ? 'Creating PDF...' : 'Create & Save PDF'}
         </button>
+
+        <SavedSharePanel saved={savedExport} />
       </div>
+
+      {previewUrls.length > 0 && (
+        <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
+              PDF Preview
+            </span>
+            <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+              Page {previewIndex + 1} of {previewUrls.length}
+            </span>
+          </div>
+          <div className="rounded-2xl bg-slate-100 dark:bg-[#0B0D12] p-3 flex items-center justify-center min-h-[220px]">
+            <img
+              src={previewUrls[previewIndex]}
+              alt={`PDF page ${previewIndex + 1}`}
+              className="max-h-[380px] w-auto rounded-lg shadow-md border border-slate-200/80 dark:border-slate-800"
+            />
+          </div>
+          {previewUrls.length > 1 && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={previewIndex === 0}
+                onClick={() => setPreviewIndex((p) => Math.max(0, p - 1))}
+                className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={previewIndex >= previewUrls.length - 1}
+                onClick={() => setPreviewIndex((p) => Math.min(previewUrls.length - 1, p + 1))}
+                className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
+              >
+                Next
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

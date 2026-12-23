@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Upload, Play, Square, Download, ArrowUp, ArrowDown, Trash2, Sparkles } from 'lucide-react';
 import {
+  Mp3Bitrate,
   decodeAudioFile,
   createDemoAudioBuffer,
   concatenateAudioBuffers,
@@ -9,6 +10,12 @@ import {
   getAudioContext,
 } from '../../../utils/audio/audioUtils';
 import { useAppContext } from '../../../context/AppContext';
+import {
+  OutputFileNameInput,
+  SavedExportState,
+  SavedSharePanel,
+  formatNamedOutput,
+} from '../common/SaveActionsBar';
 
 interface AudioTrackItem {
   id: string;
@@ -16,12 +23,21 @@ interface AudioTrackItem {
   buffer: AudioBuffer;
 }
 
+const MP3_QUALITY_OPTIONS: { kbps: Mp3Bitrate; label: string; hint: string }[] = [
+  { kbps: 64, label: '64 kbps', hint: 'Smallest' },
+  { kbps: 128, label: '128 kbps', hint: 'Standard' },
+  { kbps: 192, label: '192 kbps', hint: 'High' },
+];
+
 export default function AudioMergerTool() {
-  const { recordExport, hapticTap } = useAppContext();
+  const { saveAndRecordExport, hapticTap } = useAppContext();
 
   const [tracks, setTracks] = useState<AudioTrackItem[]>([]);
-  const [exportFormat, setExportFormat] = useState<'wav' | 'mp3'>('wav');
+  const [outputName, setOutputName] = useState<string>('');
+  const [exportFormat, setExportFormat] = useState<'wav' | 'mp3'>('mp3');
+  const [mp3Kbps, setMp3Kbps] = useState<Mp3Bitrate>(128);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
 
   const stopPreview = () => {
@@ -42,16 +58,19 @@ export default function AudioMergerTool() {
   const handleLoadDemoTracks = () => {
     hapticTap();
     stopPreview();
+    setSavedExport(null);
     setTracks([
       { id: 'demo_1', name: 'Track_01_Chime.wav', buffer: createDemoAudioBuffer('chime', 3.5) },
       { id: 'demo_2', name: 'Track_02_Synth.wav', buffer: createDemoAudioBuffer('synth-beat', 4.0) },
     ]);
+    setOutputName('Merged_2_Tracks');
   };
 
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     stopPreview();
+    setSavedExport(null);
     const added: AudioTrackItem[] = [];
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
@@ -61,7 +80,14 @@ export default function AudioMergerTool() {
         buffer: await decodeAudioFile(f),
       });
     }
-    setTracks((prev) => [...prev, ...added]);
+    setTracks((prev) => {
+      const next = [...prev, ...added];
+      if (!outputName.trim()) {
+        setOutputName(`Merged_${next.length}_Tracks`);
+      }
+      return next;
+    });
+    e.target.value = '';
   };
 
   const moveTrack = (idx: number, dir: -1 | 1) => {
@@ -92,16 +118,32 @@ export default function AudioMergerTool() {
     src.onended = () => setIsPlaying(false);
   };
 
-  const handleExportMerged = () => {
+  const handleExportMerged = async () => {
     if (tracks.length === 0) return;
+    hapticTap();
+    setSavedExport(null);
     const merged = concatenateAudioBuffers(tracks.map((t) => t.buffer));
-    const blob = encodeAudioBufferToBlob(merged, exportFormat);
-    recordExport({
+    const blob = encodeAudioBufferToBlob(merged, exportFormat, mp3Kbps);
+    const filename = formatNamedOutput(
+      outputName,
+      `Merged_${tracks.length}Tracks`,
+      `.${exportFormat}`
+    );
+    const saveRes = await saveAndRecordExport({
       blob,
-      filename: `Merged_${tracks.length}Tracks.${exportFormat}`,
+      filename,
       toolId: 'audio-merger',
       toolTitle: 'Audio Merger',
       category: 'audio',
+      forceDownload: true,
+    });
+    setSavedExport({
+      blob,
+      filename: saveRes.filename || filename,
+      savedPath: saveRes.savedPath,
+      note: `Merged ${tracks.length} tracks · ${formatDuration(merged.duration)}${
+        exportFormat === 'mp3' ? ` · ${mp3Kbps} kbps MP3` : ' · WAV'
+      }.`,
     });
   };
 
@@ -192,7 +234,7 @@ export default function AudioMergerTool() {
             </button>
 
             <div className="flex items-center gap-1.5">
-              {(['wav', 'mp3'] as const).map((fmt) => (
+              {(['mp3', 'wav'] as const).map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
@@ -209,14 +251,44 @@ export default function AudioMergerTool() {
             </div>
           </div>
 
+          {exportFormat === 'mp3' && (
+            <div className="grid grid-cols-3 gap-2">
+              {MP3_QUALITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.kbps}
+                  type="button"
+                  onClick={() => setMp3Kbps(opt.kbps)}
+                  className={`p-2 rounded-2xl text-center cursor-pointer transition-colors ${
+                    mp3Kbps === opt.kbps
+                      ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold">{opt.label}</div>
+                  <div className="text-[10px] opacity-75">{opt.hint}</div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <OutputFileNameInput
+            value={outputName}
+            onChange={setOutputName}
+            extension={`.${exportFormat}`}
+            label="Output File Name"
+            placeholder="Enter file name"
+          />
+
           <button
             type="button"
             onClick={handleExportMerged}
             className="w-full min-h-[50px] rounded-2xl bg-[#F43F5E] hover:bg-[#E11D48] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(244,63,94,0.28)] active:scale-[0.985] transition-all cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            Merge &amp; Export ({formatDuration(totalSeconds)})
+            Merge &amp; Save ({formatDuration(totalSeconds)})
           </button>
+
+          <SavedSharePanel saved={savedExport} />
         </div>
       )}
     </div>
