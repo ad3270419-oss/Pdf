@@ -42,7 +42,7 @@ export default function ImageConverterTool() {
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
     ctx.font = 'bold 44px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('PaperKnife Sample', 64, 310);
+    ctx.fillText('PocketForge Sample', 64, 310);
 
     canvas.toBlob(async (blob) => {
       if (!blob) return;

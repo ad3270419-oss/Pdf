@@ -1,8 +1,9 @@
 /**
- * Client-side Web Audio API utilities for PaperKnife Audio Suite
+ * Client-side Web Audio API utilities for PocketForge Audio Suite
  * Supports decoding, waveform peak extraction, trimming, sequential concatenation,
- * and export to 16-bit PCM WAV / MP3-compatible audio container.
+ * and real export to 16-bit PCM WAV or genuine MP3 (via @breezystack/lamejs).
  */
+import { Mp3Encoder } from '@breezystack/lamejs';
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -164,13 +165,70 @@ export function concatenateAudioBuffers(buffers: AudioBuffer[], crossfadeMs = 0)
   return merged;
 }
 
+const MP3_SUPPORTED_RATES = new Set([8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000]);
+
+function floatToInt16Resampled(
+  src: Float32Array,
+  srcRate: number,
+  targetRate: number
+): Int16Array {
+  const outLength =
+    srcRate === targetRate
+      ? src.length
+      : Math.max(1, Math.round((src.length * targetRate) / srcRate));
+  const out = new Int16Array(outLength);
+  const ratio = srcRate / targetRate;
+
+  for (let i = 0; i < outLength; i++) {
+    const sampleRaw =
+      srcRate === targetRate ? src[i] : src[Math.min(src.length - 1, Math.floor(i * ratio))];
+    const s = Math.max(-1, Math.min(1, sampleRaw));
+    out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+  }
+  return out;
+}
+
+function encodeAudioBufferToMp3Blob(buffer: AudioBuffer, kbps = 128): Blob {
+  const channels = buffer.numberOfChannels >= 2 ? 2 : 1;
+  const targetRate = MP3_SUPPORTED_RATES.has(buffer.sampleRate) ? buffer.sampleRate : 44100;
+  const encoder = new Mp3Encoder(channels, targetRate, kbps);
+
+  const left = floatToInt16Resampled(buffer.getChannelData(0), buffer.sampleRate, targetRate);
+  const right =
+    channels === 2
+      ? floatToInt16Resampled(buffer.getChannelData(1), buffer.sampleRate, targetRate)
+      : undefined;
+
+  const mp3Parts: BlobPart[] = [];
+  const blockSize = 1152;
+
+  for (let i = 0; i < left.length; i += blockSize) {
+    const leftChunk = left.subarray(i, i + blockSize);
+    const rightChunk = right ? right.subarray(i, i + blockSize) : undefined;
+    const encoded = encoder.encodeBuffer(leftChunk, rightChunk);
+    if (encoded.length > 0) {
+      mp3Parts.push(new Uint8Array(encoded));
+    }
+  }
+
+  const flushed = encoder.flush();
+  if (flushed.length > 0) {
+    mp3Parts.push(new Uint8Array(flushed));
+  }
+
+  return new Blob(mp3Parts, { type: 'audio/mpeg' });
+}
+
 /**
- * Encodes an AudioBuffer to a standard 16-bit PCM RIFF WAVE Blob (or MP3-wrapped audio stream).
+ * Encodes an AudioBuffer to a real 16-bit PCM RIFF WAVE Blob or a real MP3 Blob.
  */
 export function encodeAudioBufferToBlob(
   buffer: AudioBuffer,
   format: 'wav' | 'mp3' = 'wav'
 ): Blob {
+  if (format === 'mp3') {
+    return encodeAudioBufferToMp3Blob(buffer, 128);
+  }
   const numChannels = buffer.numberOfChannels;
   const sampleRate = buffer.sampleRate;
   const bitsPerSample = 16;
@@ -215,9 +273,7 @@ export function encodeAudioBufferToBlob(
     }
   }
 
-  return new Blob([arrayBuffer], {
-    type: format === 'mp3' ? 'audio/mpeg' : 'audio/wav',
-  });
+  return new Blob([arrayBuffer], { type: 'audio/wav' });
 }
 
 export function formatDuration(seconds: number): string {

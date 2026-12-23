@@ -198,7 +198,7 @@ export default function AndroidView() {
                       <PaperKnifeLogo className="w-7 h-7" />
                       <div>
                         <div className="text-[19px] leading-none font-extrabold tracking-tight text-slate-900 dark:text-white">
-                          PaperKnife
+                          PocketForge
                         </div>
                         <div className="text-[10px] font-extrabold tracking-[0.14em] text-[#F43F5E] uppercase mt-1">
                           SECURE ENGINE

@@ -64,7 +64,7 @@ export default function AndroidSettingsView() {
             <PaperKnifeLogo className="w-6 h-6" />
           </div>
           <div className="min-w-0">
-            <div className="text-base font-extrabold text-white tracking-tight">PaperKnife</div>
+            <div className="text-base font-extrabold text-white tracking-tight">PocketForge</div>
             <div className="text-[10px] font-bold tracking-[0.12em] text-slate-400 uppercase mt-0.5 truncate">
               PRIVATE BY DESIGN · NO SERVERS
             </div>

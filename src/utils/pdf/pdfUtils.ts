@@ -22,12 +22,12 @@ const PAGE_DIMENSIONS: Record<'A4' | 'LETTER', [number, number]> = {
  */
 export async function generatePdfFromText(config: TextToPdfConfig): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(config.title || 'PaperKnife Document');
+  pdfDoc.setTitle(config.title || 'PocketForge Document');
   if (config.author?.trim()) {
     pdfDoc.setAuthor(config.author.trim());
   }
-  pdfDoc.setCreator('PaperKnife');
-  pdfDoc.setProducer('PaperKnife Local Engine (pdf-lib)');
+  pdfDoc.setCreator('PocketForge');
+  pdfDoc.setProducer('PocketForge Local Engine (pdf-lib)');
 
   const regularFont = await pdfDoc.embedFont(
     config.fontFamily === 'TimesRoman'
@@ -141,12 +141,12 @@ export async function generatePdfFromText(config: TextToPdfConfig): Promise<Uint
 /**
  * Generates a realistic 3-page sample PDF file in-memory so users can test any PDF utility immediately.
  */
-export async function createSamplePdfFile(filename = 'PaperKnife_Sample_Brief.pdf'): Promise<File> {
+export async function createSamplePdfFile(filename = 'PocketForge_Sample_Brief.pdf'): Promise<File> {
   const bytes = await generatePdfFromText({
-    title: 'PaperKnife Local Architecture Specification',
+    title: 'PocketForge Local Architecture Specification',
     bodyText: [
       '1. Executive Summary',
-      'PaperKnife Studio processes documents, high-resolution images, and multi-track audio streams 100% locally on your Android device or browser without uploading sensitive files to external servers.',
+      'PocketForge Studio processes documents, high-resolution images, and multi-track audio streams 100% locally on your Android device or browser without uploading sensitive files to external servers.',
       '',
       '2. Cryptographic & Local Pipeline',
       'Every PDF manipulation (merging, splitting, rotating, page numbering, watermarking, signature stamping, and metadata scrubbing) runs directly inside an isolated WebAssembly and Canvas memory space.',

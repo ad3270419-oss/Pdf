@@ -1,5 +1,5 @@
 /**
- * Client-side HTML5 Canvas image utilities for PaperKnife Image Suite
+ * Client-side HTML5 Canvas image utilities for PocketForge Image Suite
  * Supports JPG, PNG, WEBP, and BMP (custom 24-bit/32-bit uncompressed DIB BMP encoder)
  */
 

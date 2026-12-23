@@ -39,7 +39,7 @@ export default function DocScanEffectTool() {
     ctx.font = 'bold 34px "JetBrains Mono", monospace';
     ctx.fillText('RECEIPT #409', 64, 120);
     ctx.font = '22px "JetBrains Mono", monospace';
-    ctx.fillText('PaperKnife Local Scan Test', 64, 180);
+    ctx.fillText('PocketForge Local Scan Test', 64, 180);
     ctx.fillText('------------------------------------', 64, 230);
     ctx.fillText('Optical B&W Filter           $0.00', 64, 300);
     ctx.fillText('Shadow Removal               $0.00', 64, 360);

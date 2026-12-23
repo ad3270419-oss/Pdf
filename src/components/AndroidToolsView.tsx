@@ -176,7 +176,7 @@ export default function AndroidToolsView({
       <div className="pt-6 pb-2 flex flex-col items-center justify-center gap-2 text-center">
         <PaperKnifeLogo className="w-5 h-5 opacity-60" muted />
         <span className="text-[10px] font-semibold tracking-[0.22em] text-slate-300 dark:text-slate-600 uppercase">
-          PAPERKNIFE VERSION 1.1.0
+          POCKETFORGE VERSION 1.1.0
         </span>
       </div>
     </div>
