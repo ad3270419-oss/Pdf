@@ -130,10 +130,30 @@ export function canvasToBlobWithFormat(
  * Compress an image to fit strictly under `targetKb` using binary search on quality,
  * followed by progressive dimension downscaling if quality alone cannot reach the target.
  */
+export class CompressionCancelledError extends Error {
+  constructor() {
+    super('Cancelled');
+    this.name = 'CompressionCancelledError';
+  }
+}
+
+export function formatEta(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const rounded = Math.max(1, Math.ceil(seconds));
+  if (rounded < 60) return `~${rounded}s left`;
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return secs > 0 ? `~${mins}m ${secs}s left` : `~${mins}m left`;
+}
+
 export async function compressImageToTargetKb(
   img: HTMLImageElement,
   targetKb: number,
-  outputFormat: 'image/jpeg' | 'image/webp' = 'image/jpeg'
+  outputFormat: 'image/jpeg' | 'image/webp' = 'image/jpeg',
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (info: { step: number; maxSteps: number; etaSeconds: number | null }) => void;
+  }
 ): Promise<{
   blob: Blob;
   qualityUsed: number;
@@ -142,6 +162,13 @@ export async function compressImageToTargetKb(
   iterations: number;
   reachedTarget: boolean;
 }> {
+  const checkAbort = () => {
+    if (options?.signal?.aborted) {
+      throw new CompressionCancelledError();
+    }
+  };
+
+  checkAbort();
   const targetBytes = Math.max(4 * 1024, targetKb * 1024);
   const rawW = img.naturalWidth || img.width;
   const rawH = img.naturalHeight || img.height;
@@ -155,8 +182,11 @@ export async function compressImageToTargetKb(
   let finalWidth = rawW;
   let finalHeight = rawH;
   let iterations = 0;
+  const maxPasses = 9;
+  const startedAt = Date.now();
 
-  for (let pass = 0; pass < 9; pass++) {
+  for (let pass = 0; pass < maxPasses; pass++) {
+    checkAbort();
     const w = Math.max(64, Math.round(rawW * scale));
     const h = Math.max(64, Math.round(rawH * scale));
 
@@ -171,9 +201,18 @@ export async function compressImageToTargetKb(
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
 
-    // Quick check at minimum quality first: if even q=0.08 is too big, skip the 7-step binary search
+    if (pass > 0) {
+      const avgPassMs = (Date.now() - startedAt) / pass;
+      const etaSec = Math.max(1, Math.ceil((avgPassMs * (maxPasses - pass)) / 1000));
+      options?.onProgress?.({ step: pass + 1, maxSteps: maxPasses, etaSeconds: etaSec });
+    } else {
+      options?.onProgress?.({ step: 1, maxSteps: maxPasses, etaSeconds: null });
+    }
+
+    // Quick check at minimum quality first: if even q=0.08 is too big, skip the binary search
     iterations++;
     const minBlob = await canvasToBlobWithFormat(canvas, outputFormat, 0.08);
+    checkAbort();
     if (!bestBlob || minBlob.size < bestBlob.size) {
       bestBlob = minBlob;
       bestQuality = 8;
@@ -187,11 +226,19 @@ export async function compressImageToTargetKb(
       let high = 0.95;
       let candidateBlob: Blob = minBlob;
       let candidateQ = 0.08;
+      const searchStart = Date.now();
 
       for (let step = 0; step < 6; step++) {
+        checkAbort();
+        if (step > 0) {
+          const avgSearchMs = (Date.now() - searchStart) / step;
+          const etaSec = Math.max(1, Math.ceil((avgSearchMs * (6 - step)) / 1000));
+          options?.onProgress?.({ step: step + 1, maxSteps: 6, etaSeconds: etaSec });
+        }
         iterations++;
         const mid = Number(((low + high) / 2).toFixed(3));
         const blob = await canvasToBlobWithFormat(canvas, outputFormat, mid);
+        checkAbort();
         if (blob.size <= targetBytes) {
           candidateBlob = blob;
           candidateQ = mid;
@@ -222,6 +269,7 @@ export async function compressImageToTargetKb(
     scale *= 0.72;
   }
 
+  checkAbort();
   return {
     blob: bestBlob!,
     qualityUsed: bestQuality,

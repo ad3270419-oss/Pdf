@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Upload, Download, Sparkles, AlertCircle, Loader2 } from 'lucide-react';
+import { Upload, Download, Sparkles, AlertCircle, Loader2, X } from 'lucide-react';
 import {
+  CompressionCancelledError,
   LoadedImageInfo,
   loadImageFile,
   compressImageToTargetKb,
   formatBytes,
+  formatEta,
 } from '../../../utils/image/imageUtils';
 import { useAppContext } from '../../../context/AppContext';
 import {
@@ -13,8 +15,15 @@ import {
   SavedSharePanel,
   formatNamedOutput,
 } from '../common/SaveActionsBar';
+import { TargetSizeControl } from '../common/TargetSizeControl';
 
-const TARGET_PRESETS = [50, 100, 200, 500];
+const IMAGE_TARGET_PRESETS = [
+  { value: 50, label: '<50 KB' },
+  { value: 100, label: '<100 KB' },
+  { value: 200, label: '<200 KB' },
+  { value: 500, label: '<500 KB' },
+  { value: 1024, label: '<1 MB' },
+];
 
 export default function ImageCompressorTool() {
   const { saveAndRecordExport, hapticTap } = useAppContext();
@@ -23,7 +32,9 @@ export default function ImageCompressorTool() {
   const [outputName, setOutputName] = useState<string>('');
   const [targetKb, setTargetKb] = useState<number>(100);
   const [isCompressing, setIsCompressing] = useState<boolean>(false);
+  const [etaLabel, setEtaLabel] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [cancelNote, setCancelNote] = useState<string | null>(null);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
   const [result, setResult] = useState<{
     blob: Blob;
@@ -35,9 +46,12 @@ export default function ImageCompressorTool() {
   } | null>(null);
 
   const previewUrlRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
       if (previewUrlRef.current) {
         URL.revokeObjectURL(previewUrlRef.current);
       }
@@ -49,6 +63,7 @@ export default function ImageCompressorTool() {
     setOutputName(suggestedName);
     setSavedExport(null);
     setErrorMessage(null);
+    setCancelNote(null);
   };
 
   const loadSamplePhoto = () => {
@@ -103,16 +118,28 @@ export default function ImageCompressorTool() {
 
   useEffect(() => {
     if (!sourceInfo) return;
-    let cancelled = false;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setSavedExport(null);
     setErrorMessage(null);
+    setCancelNote(null);
+    setEtaLabel('');
     setIsCompressing(true);
 
-    // Debounce slider drags so low limits like 15 KB don't pile up heavy work on mobile
+    // Debounce slider drags / typing so rapid changes don't pile up heavy work on mobile
     const timer = setTimeout(() => {
-      compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg')
+      compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg', {
+        signal: controller.signal,
+        onProgress: ({ etaSeconds }) => {
+          if (!controller.signal.aborted) {
+            setEtaLabel(formatEta(etaSeconds));
+          }
+        },
+      })
         .then((res) => {
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           const previewUrl = URL.createObjectURL(res.blob);
           setResult((prev) => {
             if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
@@ -121,7 +148,9 @@ export default function ImageCompressorTool() {
           previewUrlRef.current = previewUrl;
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (err instanceof CompressionCancelledError || controller.signal.aborted) {
+            return;
+          }
           setErrorMessage(
             err instanceof Error && err.message
               ? err.message
@@ -129,34 +158,62 @@ export default function ImageCompressorTool() {
           );
         })
         .finally(() => {
-          if (!cancelled) {
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+            setEtaLabel('');
             setIsCompressing(false);
           }
         });
-    }, 180);
+    }, 200);
 
     return () => {
-      cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [sourceInfo, targetKb]);
+
+  const handleCancel = () => {
+    hapticTap();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setEtaLabel('');
+    setIsCompressing(false);
+    setCancelNote('Compression cancelled.');
+  };
 
   const handleDownload = async () => {
     if (!sourceInfo) return;
     hapticTap();
     setErrorMessage(null);
+    setCancelNote(null);
+
     try {
       let exportResult = result;
       if (!exportResult) {
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
         setIsCompressing(true);
-        const fresh = await compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg');
+        setEtaLabel('');
+
+        const fresh = await compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg', {
+          signal: controller.signal,
+          onProgress: ({ etaSeconds }) => {
+            if (!controller.signal.aborted) setEtaLabel(formatEta(etaSeconds));
+          },
+        });
+        if (controller.signal.aborted) return;
+
         const previewUrl = URL.createObjectURL(fresh.blob);
         if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
         previewUrlRef.current = previewUrl;
         exportResult = { ...fresh, previewUrl };
         setResult(exportResult);
+        abortRef.current = null;
+        setEtaLabel('');
         setIsCompressing(false);
       }
+
       const base = sourceInfo.file.name.replace(/\.[^.]+$/, '');
       const filename = formatNamedOutput(outputName, `${base}_${targetKb}KB`, '.jpg');
       const saveRes = await saveAndRecordExport({
@@ -175,12 +232,18 @@ export default function ImageCompressorTool() {
         folderCategory: 'image',
       });
     } catch (err) {
+      if (err instanceof CompressionCancelledError) return;
       setIsCompressing(false);
+      setEtaLabel('');
       setErrorMessage(
         err instanceof Error && err.message ? err.message : 'Could not save this image.'
       );
     }
   };
+
+  const sliderMaxKb = sourceInfo
+    ? Math.max(1024, Math.ceil(sourceInfo.sizeBytes / 1024))
+    : 1024;
 
   return (
     <div className="space-y-4">
@@ -209,43 +272,25 @@ export default function ImageCompressorTool() {
       </div>
 
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-5 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-4">
-        <div className="grid grid-cols-4 gap-2">
-          {TARGET_PRESETS.map((kb) => (
-            <button
-              key={kb}
-              type="button"
-              onClick={() => setTargetKb(kb)}
-              className={`min-h-[42px] rounded-2xl text-xs font-bold tabular-nums cursor-pointer ${
-                targetKb === kb
-                  ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              &lt;{kb}KB
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-xs font-bold text-slate-500">Limit</span>
-          <input
-            type="range"
-            min={15}
-            max={1024}
-            step={5}
-            value={targetKb}
-            onChange={(e) => setTargetKb(Number(e.target.value))}
-            className="flex-1 accent-[#F43F5E] cursor-pointer"
-          />
-          <span className="text-xs font-mono font-bold tabular-nums w-16 text-right">
-            {targetKb >= 1024 ? '1 MB' : `${targetKb} KB`}
-          </span>
-        </div>
+        <TargetSizeControl
+          label="Target Max Size"
+          valueKb={targetKb}
+          onChangeKb={(next) => setTargetKb(next ?? 100)}
+          presets={IMAGE_TARGET_PRESETS}
+          minKb={10}
+          maxKb={sliderMaxKb}
+        />
 
         {errorMessage && (
           <div className="flex items-start gap-2 text-xs text-rose-600 dark:text-rose-400 font-bold bg-rose-50 dark:bg-rose-500/10 p-3 rounded-2xl">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{errorMessage}</span>
+          </div>
+        )}
+
+        {cancelNote && !isCompressing && (
+          <div className="text-xs text-amber-600 dark:text-amber-400 font-semibold bg-amber-50 dark:bg-amber-500/10 p-3 rounded-2xl">
+            {cancelNote}
           </div>
         )}
 
@@ -266,7 +311,7 @@ export default function ImageCompressorTool() {
                 {!result.reachedTarget && !isCompressing && (
                   <div className="text-[11px] text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2 font-medium">
                     Smallest possible size is {formatBytes(result.blob.size)} (slightly above{' '}
-                    {targetKb >= 1024 ? '1 MB' : `${targetKb} KB`}).
+                    {targetKb >= 1024 ? `${Number((targetKb / 1024).toFixed(2))} MB` : `${targetKb} KB`}).
                   </div>
                 )}
 
@@ -279,12 +324,19 @@ export default function ImageCompressorTool() {
                   />
                 </div>
               </>
-            ) : (
-              <div className="flex items-center justify-center gap-2 py-6 rounded-2xl bg-slate-50 dark:bg-[#0B0D12] text-xs font-bold text-slate-500">
-                <Loader2 className="w-4 h-4 animate-spin text-[#F43F5E]" />
-                Compressing image...
+            ) : isCompressing ? (
+              <div className="flex flex-col items-center justify-center gap-1.5 py-6 rounded-2xl bg-slate-50 dark:bg-[#0B0D12] text-xs font-bold text-slate-500">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#F43F5E]" />
+                  <span>Compressing image...</span>
+                </div>
+                {etaLabel && (
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {etaLabel}
+                  </span>
+                )}
               </div>
-            )}
+            ) : null}
 
             <OutputFileNameInput
               value={outputName}
@@ -311,6 +363,22 @@ export default function ImageCompressorTool() {
                   ? `Save (${formatBytes(result.blob.size)})`
                   : 'Compress & Save'}
             </button>
+
+            {isCompressing && (
+              <div className="flex items-center justify-between gap-3 px-1">
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {etaLabel || 'Estimating time left...'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-rose-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Cancel
+                </button>
+              </div>
+            )}
 
             <SavedSharePanel saved={savedExport} />
           </>

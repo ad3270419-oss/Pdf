@@ -23,6 +23,19 @@ export class PdfToolError extends Error {
   }
 }
 
+export class PdfCancelledError extends Error {
+  constructor() {
+    super('Cancelled');
+    this.name = 'PdfCancelledError';
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new PdfCancelledError();
+  }
+}
+
 function isPasswordError(err: unknown): { isPwd: boolean; code?: number } {
   if (!err || typeof err !== 'object') return { isPwd: false };
   const maybe = err as { name?: string; code?: number; message?: string };
@@ -134,6 +147,13 @@ async function renderPageToCanvas(
   };
 }
 
+export type PdfProgressInfo = {
+  current: number;
+  total: number;
+  etaSeconds: number | null;
+  pass?: number;
+};
+
 async function rebuildPdfFromRenderedPages(
   pdfDoc: pdfjsLib.PDFDocumentProxy,
   options: {
@@ -141,15 +161,27 @@ async function rebuildPdfFromRenderedPages(
     jpegQuality: number;
     grayscale?: boolean;
     skipBadPages?: boolean;
-    onProgress?: (current: number, total: number) => void;
+    pass?: number;
+    signal?: AbortSignal;
+    onProgress?: (current: number, total: number, etaSeconds?: number | null, pass?: number) => void;
   }
 ): Promise<{ bytes: Uint8Array; recoveredPages: number; totalPages: number }> {
+  throwIfAborted(options.signal);
   const outDoc = await PDFDocument.create();
   const totalPages = pdfDoc.numPages;
   let recoveredPages = 0;
+  const startedAt = Date.now();
 
   for (let p = 1; p <= totalPages; p++) {
-    options.onProgress?.(p, totalPages);
+    throwIfAborted(options.signal);
+    const doneBefore = p - 1;
+    let etaSeconds: number | null = null;
+    if (doneBefore > 0) {
+      const avgMs = (Date.now() - startedAt) / doneBefore;
+      etaSeconds = Math.max(1, Math.ceil((avgMs * (totalPages - doneBefore)) / 1000));
+    }
+    options.onProgress?.(p, totalPages, etaSeconds, options.pass);
+
     try {
       const { canvas, pointWidth, pointHeight } = await renderPageToCanvas(
         pdfDoc,
@@ -157,7 +189,9 @@ async function rebuildPdfFromRenderedPages(
         options.scale,
         { grayscale: options.grayscale, whiteBackground: true }
       );
+      throwIfAborted(options.signal);
       const blob = await canvasToBlob(canvas, 'image/jpeg', options.jpegQuality);
+      throwIfAborted(options.signal);
       const jpgBytes = await blob.arrayBuffer();
       const embedded = await outDoc.embedJpg(jpgBytes);
       const outPage = outDoc.addPage([pointWidth, pointHeight]);
@@ -172,11 +206,16 @@ async function rebuildPdfFromRenderedPages(
       canvas.height = 0;
       recoveredPages++;
     } catch (err) {
+      if (err instanceof PdfCancelledError) {
+        throw err;
+      }
       if (!options.skipBadPages) {
         throw err;
       }
     }
   }
+
+  throwIfAborted(options.signal);
 
   if (recoveredPages === 0) {
     throw new PdfToolError('No readable pages could be recovered from this PDF.');
@@ -539,15 +578,18 @@ export type PdfCompressionLevel = 'light' | 'balanced' | 'small';
 export async function compressPdf(
   file: File,
   level: PdfCompressionLevel = 'balanced',
-  onProgress?: (current: number, total: number) => void,
-  targetMaxKb?: number | null
+  onProgress?: (current: number, total: number, etaSeconds?: number | null, pass?: number) => void,
+  targetMaxKb?: number | null,
+  signal?: AbortSignal
 ): Promise<{
   bytes: Uint8Array;
   originalBytes: number;
   usedLosslessFallback: boolean;
   reachedTarget: boolean;
 }> {
+  throwIfAborted(signal);
   const raw = new Uint8Array(await file.arrayBuffer());
+  throwIfAborted(signal);
   const originalBytes = raw.byteLength;
   const targetBytes = targetMaxKb && targetMaxKb > 0 ? targetMaxKb * 1024 : null;
 
@@ -562,6 +604,8 @@ export async function compressPdf(
   } catch {
     // Keep raw bytes if pdf-lib can't load directly
   }
+
+  throwIfAborted(signal);
 
   const bestLossless = losslessBytes.byteLength < originalBytes ? losslessBytes : raw;
 
@@ -585,6 +629,7 @@ export async function compressPdf(
 
   const { pdfDoc, destroy } = await openPdfDocument(raw);
   try {
+    throwIfAborted(signal);
     const initialPreset =
       level === 'small'
         ? { scale: 1.0, jpegQuality: 0.48 }
@@ -592,9 +637,12 @@ export async function compressPdf(
           ? { scale: 1.6, jpegQuality: 0.8 }
           : { scale: 1.35, jpegQuality: 0.68 };
 
+    let passNum = 1;
     let bestBytes = (
       await rebuildPdfFromRenderedPages(pdfDoc, {
         ...initialPreset,
+        pass: passNum,
+        signal,
         onProgress,
       })
     ).bytes;
@@ -604,14 +652,19 @@ export async function compressPdf(
         { scale: 1.15, jpegQuality: 0.56 },
         { scale: 0.95, jpegQuality: 0.42 },
         { scale: 0.8, jpegQuality: 0.3 },
+        { scale: 0.65, jpegQuality: 0.2 },
       ];
       for (const step of retries) {
+        throwIfAborted(signal);
         if (step.scale >= initialPreset.scale && step.jpegQuality >= initialPreset.jpegQuality) {
           continue;
         }
+        passNum++;
         const candidate = (
           await rebuildPdfFromRenderedPages(pdfDoc, {
             ...step,
+            pass: passNum,
+            signal,
             onProgress,
           })
         ).bytes;
@@ -621,6 +674,8 @@ export async function compressPdf(
         if (bestBytes.byteLength <= targetBytes) break;
       }
     }
+
+    throwIfAborted(signal);
 
     // Never return a file larger than the lossless version
     if (bestBytes.byteLength >= bestLossless.byteLength) {

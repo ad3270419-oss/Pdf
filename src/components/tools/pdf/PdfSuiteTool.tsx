@@ -15,6 +15,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   createSamplePdfFile,
@@ -29,6 +30,7 @@ import {
   pdfBytesToBlob,
 } from '../../../utils/pdf/pdfUtils';
 import {
+  PdfCancelledError,
   PdfCompressionLevel,
   PdfToolError,
   compressPdf,
@@ -40,7 +42,7 @@ import {
   repairPdf,
   unlockPdf,
 } from '../../../utils/pdf/pdfEngine';
-import { formatBytes } from '../../../utils/image/imageUtils';
+import { formatBytes, formatEta } from '../../../utils/image/imageUtils';
 import { saveFile, shareFile } from '../../../utils/nativeSave';
 import { useAppContext } from '../../../context/AppContext';
 import {
@@ -49,6 +51,7 @@ import {
   SavedSharePanel,
   formatNamedOutput,
 } from '../common/SaveActionsBar';
+import { TargetSizeControl } from '../common/TargetSizeControl';
 
 export type PdfToolId =
   | 'pdf-merge'
@@ -170,6 +173,8 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
   const [galleryNotes, setGalleryNotes] = useState<Record<string, string>>({});
   const [pageSavedNote, setPageSavedNote] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState<boolean>(false);
+  const [etaLabel, setEtaLabel] = useState<string>('');
+  const abortRef = useRef<AbortController | null>(null);
 
   const previewPagesRef = useRef<{ blob: Blob; url: string; pageNumber: number }[]>([]);
   previewPagesRef.current = previewPages;
@@ -180,6 +185,8 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
 
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
       previewPagesRef.current.forEach((p) => URL.revokeObjectURL(p.url));
       galleryRef.current.forEach((img) => URL.revokeObjectURL(img.url));
     };
@@ -335,17 +342,38 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
     }
   };
 
-  const reportProgress = (current: number, total: number) => {
-    setProgressText(`Processing page ${current} of ${total}...`);
+  const reportProgress = (
+    current: number,
+    total: number,
+    etaSeconds?: number | null,
+    pass?: number
+  ) => {
+    const passPrefix = pass && pass > 1 ? `Pass ${pass} · ` : '';
+    setProgressText(`${passPrefix}Page ${current} of ${total}`);
+    setEtaLabel(formatEta(etaSeconds));
+  };
+
+  const handleCancel = () => {
+    hapticTap();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setProgressText(null);
+    setEtaLabel('');
+    setIsProcessing(false);
+    setInfoMessage('Compression cancelled.');
   };
 
   const handleExecute = async () => {
     if (files.length === 0) return;
     hapticTap();
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsProcessing(true);
     setInfoMessage(null);
     setErrorMessage(null);
     setProgressText(null);
+    setEtaLabel('');
     setSavedExport(null);
     clearPreview();
 
@@ -532,7 +560,14 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           true
         );
       } else if (toolId === 'pdf-compress') {
-        const result = await compressPdf(primary, compressLevel, reportProgress, targetMaxKb);
+        const result = await compressPdf(
+          primary,
+          compressLevel,
+          reportProgress,
+          targetMaxKb,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
         const savedPct =
           result.originalBytes > 0
             ? Math.max(
@@ -547,7 +582,7 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             ? `Shrunk ${formatBytes(result.originalBytes)} → ${formatBytes(result.bytes.byteLength)} (${savedPct}% smaller).`
             : `Already compact (${formatBytes(result.bytes.byteLength)}). Saved clean copy.`;
         if (targetMaxKb && !result.reachedTarget) {
-          note += ` Slightly above ${targetMaxKb >= 1024 ? `${targetMaxKb / 1024} MB` : `${targetMaxKb} KB`} limit.`;
+          note += ` Slightly above ${targetMaxKb >= 1024 ? `${Number((targetMaxKb / 1024).toFixed(2))} MB` : `${targetMaxKb} KB`} limit.`;
         }
         await saveAndShow(pdfBytesToBlob(result.bytes), chosenName('.pdf'), note, true);
       } else if (toolId === 'pdf-repair') {
@@ -583,6 +618,9 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
         }
       }
     } catch (err) {
+      if (err instanceof PdfCancelledError || controller.signal.aborted) {
+        return;
+      }
       if (err instanceof PdfToolError) {
         setErrorMessage(err.message);
       } else {
@@ -593,8 +631,12 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
         );
       }
     } finally {
-      setProgressText(null);
-      setIsProcessing(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setProgressText(null);
+        setEtaLabel('');
+        setIsProcessing(false);
+      }
     }
   };
 
@@ -991,6 +1033,22 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             <Download className="w-4 h-4" />
             {isProcessing ? progressText || 'Processing...' : `${toolTitle} & Save`}
           </button>
+
+          {isProcessing && (
+            <div className="flex items-center justify-between gap-3 px-1">
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {etaLabel || 'Estimating time left...'}
+              </span>
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-rose-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel
+              </button>
+            </div>
+          )}
 
           <SavedSharePanel saved={savedExport} />
         </div>
