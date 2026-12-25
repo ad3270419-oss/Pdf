@@ -123,6 +123,100 @@ jobs:
               );
             }
             fs.writeFileSync(manifestPath, manifest, "utf8");
+
+            // 3. Patch styles.xml (light + night) so system bars are transparent and windowBackground matches PocketForge
+            const stylesPath = "android/app/src/main/res/values/styles.xml";
+            const lightStyleContent = [
+              `<?xml version="1.0" encoding="utf-8"?>`,
+              `<resources>`,
+              `    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">`,
+              `        <item name="colorPrimary">@color/colorPrimary</item>`,
+              `        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>`,
+              `        <item name="colorAccent">@color/colorAccent</item>`,
+              `    </style>`,
+              ``,
+              `    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">`,
+              `        <item name="windowActionBar">false</item>`,
+              `        <item name="windowNoTitle">true</item>`,
+              `        <item name="android:background">@null</item>`,
+              `        <item name="android:windowBackground">#F8F9FB</item>`,
+              `        <item name="android:statusBarColor">@android:color/transparent</item>`,
+              `        <item name="android:navigationBarColor">@android:color/transparent</item>`,
+              `    </style>`,
+              ``,
+              `    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">`,
+              `        <item name="android:background">@drawable/splash</item>`,
+              `        <item name="android:windowBackground">#0C0D12</item>`,
+              `        <item name="android:statusBarColor">@android:color/transparent</item>`,
+              `        <item name="android:navigationBarColor">@android:color/transparent</item>`,
+              `    </style>`,
+              `</resources>`,
+              ``
+            ].join("\n");
+            fs.writeFileSync(stylesPath, lightStyleContent, "utf8");
+
+            fs.mkdirSync("android/app/src/main/res/values-night", { recursive: true });
+            const nightStyleContent = [
+              `<?xml version="1.0" encoding="utf-8"?>`,
+              `<resources>`,
+              `    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">`,
+              `        <item name="windowActionBar">false</item>`,
+              `        <item name="windowNoTitle">true</item>`,
+              `        <item name="android:background">@null</item>`,
+              `        <item name="android:windowBackground">#0B0D12</item>`,
+              `        <item name="android:statusBarColor">@android:color/transparent</item>`,
+              `        <item name="android:navigationBarColor">@android:color/transparent</item>`,
+              `    </style>`,
+              ``,
+              `    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">`,
+              `        <item name="android:background">@drawable/splash</item>`,
+              `        <item name="android:windowBackground">#0C0D12</item>`,
+              `        <item name="android:statusBarColor">@android:color/transparent</item>`,
+              `        <item name="android:navigationBarColor">@android:color/transparent</item>`,
+              `    </style>`,
+              `</resources>`,
+              ``
+            ].join("\n");
+            fs.writeFileSync("android/app/src/main/res/values-night/styles.xml", nightStyleContent, "utf8");
+
+            // 4. Patch MainActivity.java for shortEdges display cutout blending and zero system-bar scrim
+            const mainActivityPath = "android/app/src/main/java/com/pocketforge/app/MainActivity.java";
+            if (fs.existsSync(mainActivityPath)) {
+              const mainActivityContent = [
+                `package com.pocketforge.app;`,
+                ``,
+                `import android.os.Build;`,
+                `import android.os.Bundle;`,
+                `import android.view.Window;`,
+                `import android.view.WindowManager;`,
+                `import androidx.core.view.WindowCompat;`,
+                `import com.getcapacitor.BridgeActivity;`,
+                ``,
+                `public class MainActivity extends BridgeActivity {`,
+                `    @Override`,
+                `    protected void onCreate(Bundle savedInstanceState) {`,
+                `        super.onCreate(savedInstanceState);`,
+                `        Window window = getWindow();`,
+                `        WindowCompat.setDecorFitsSystemWindows(window, false);`,
+                `        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {`,
+                `            WindowManager.LayoutParams lp = window.getAttributes();`,
+                `            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;`,
+                `            window.setAttributes(lp);`,
+                `        }`,
+                `        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {`,
+                `            window.setStatusBarContrastEnforced(false);`,
+                `            window.setNavigationBarContrastEnforced(false);`,
+                `        }`,
+                `    }`,
+                `}`,
+                ``
+              ].join("\n");
+              fs.writeFileSync(mainActivityPath, mainActivityContent, "utf8");
+              console.log("Patched MainActivity.java for edge-to-edge notch blending.");
+            } else {
+              console.log("WARNING: MainActivity.java not found at " + mainActivityPath);
+            }
+
             console.log(`Configured Android build: versionCode=${vCode}, versionName=${vName}`);
           '
 

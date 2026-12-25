@@ -222,40 +222,72 @@ export default function AndroidView() {
         {activeTool ? (
           /* ================= DEDICATED FULL-SCREEN TOOL VIEW ================= */
           <div className="flex-1 flex flex-col">
-            <header className="sticky top-0 z-30 h-16 px-4 flex items-center gap-3 bg-[#F8F9FB]/90 dark:bg-[#0B0D12]/90 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/60">
-              <button
-                type="button"
-                onClick={() => {
-                  hapticTap();
-                  setActiveToolId(null);
-                }}
-                aria-label="Go back"
-                className="w-10 h-10 rounded-full bg-white dark:bg-[#141720] border border-slate-200/70 dark:border-slate-800 flex items-center justify-center text-slate-800 dark:text-slate-100 shadow-xs active:scale-95 transition-transform cursor-pointer shrink-0"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div
-                  className={`w-9 h-9 rounded-xl ${activeTool.badgeBg} ${activeTool.badgeText} flex items-center justify-center shrink-0`}
+            <header
+              style={{
+                paddingTop: 'var(--sat)',
+                paddingLeft: 'max(1rem, var(--sal))',
+                paddingRight: 'max(1rem, var(--sar))',
+              }}
+              className="sticky top-0 z-30 bg-[#F8F9FB]/92 dark:bg-[#0B0D12]/92 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/60"
+            >
+              <div className="h-16 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    setActiveToolId(null);
+                  }}
+                  aria-label="Go back"
+                  className="w-10 h-10 rounded-full bg-white dark:bg-[#141720] border border-slate-200/70 dark:border-slate-800 flex items-center justify-center text-slate-800 dark:text-slate-100 shadow-xs active:scale-95 transition-transform cursor-pointer shrink-0"
                 >
-                  <activeTool.icon className="w-[18px] h-[18px]" />
-                </div>
-                <div className="min-w-0">
-                  <h1 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
-                    {activeTool.title}
-                  </h1>
-                  <p className="text-[11px] text-slate-400 truncate">{activeTool.subtitle}</p>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div
+                    className={`w-9 h-9 rounded-xl ${activeTool.badgeBg} ${activeTool.badgeText} flex items-center justify-center shrink-0`}
+                  >
+                    <activeTool.icon className="w-[18px] h-[18px]" />
+                  </div>
+                  <div className="min-w-0">
+                    <h1 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                      {activeTool.title}
+                    </h1>
+                    <p className="text-[11px] text-slate-400 truncate">{activeTool.subtitle}</p>
+                  </div>
                 </div>
               </div>
             </header>
 
-            <main className="flex-1 px-4 pt-5 pb-12">{renderActiveToolWorkspace()}</main>
+            <main
+              style={{
+                paddingLeft: 'max(1rem, var(--sal))',
+                paddingRight: 'max(1rem, var(--sar))',
+                paddingBottom: 'calc(3rem + var(--sab))',
+              }}
+              className="flex-1 pt-5"
+            >
+              {renderActiveToolWorkspace()}
+            </main>
           </div>
         ) : (
           /* ================= 4-TAB SHELL VIEW ================= */
           <>
-            <main className="flex-1 px-5 pt-4 pb-28">
+            {/* Top Safe-Area Backdrop so scrolled cards glide softly behind the notch */}
+            <div
+              aria-hidden="true"
+              style={{ height: 'var(--sat)' }}
+              className="fixed top-0 left-0 right-0 z-30 bg-[#F8F9FB]/90 dark:bg-[#0B0D12]/90 backdrop-blur-md pointer-events-none"
+            />
+            <main
+              style={{
+                paddingTop: 'calc(1rem + var(--sat))',
+                paddingLeft: 'max(1.25rem, var(--sal))',
+                paddingRight: 'max(1.25rem, var(--sar))',
+                paddingBottom: 'calc(7rem + var(--sab))',
+              }}
+              className="flex-1"
+            >
               {activeTab === 'home' && (
                 <div className="space-y-6">
                   {/* Minimal Native Home Top Bar (Matches Screenshot 2) */}
@@ -442,7 +474,15 @@ export default function AndroidView() {
               aria-label="Primary Navigation"
               className="fixed bottom-0 left-0 right-0 z-40 flex justify-center pointer-events-none"
             >
-              <div className="w-full max-w-[540px] h-[72px] bg-white/95 dark:bg-[#11131B]/95 backdrop-blur-lg border-t border-slate-200/70 dark:border-slate-800/80 px-2 grid grid-cols-5 items-center pointer-events-auto shadow-[0_-4px_20px_rgba(15,23,42,0.04)]">
+              <div
+                style={{
+                  paddingBottom: 'var(--sab)',
+                  paddingLeft: 'max(0.5rem, var(--sal))',
+                  paddingRight: 'max(0.5rem, var(--sar))',
+                }}
+                className="w-full max-w-[540px] bg-white/95 dark:bg-[#11131B]/95 backdrop-blur-lg border-t border-slate-200/70 dark:border-slate-800/80 pointer-events-auto shadow-[0_-4px_20px_rgba(15,23,42,0.04)]"
+              >
+                <div className="h-[72px] grid grid-cols-5 items-center">
                 {/* Home */}
                 <button
                   type="button"
@@ -522,6 +562,7 @@ export default function AndroidView() {
                   />
                   <span className="text-[10px] font-bold">Settings</span>
                 </button>
+                </div>
               </div>
             </nav>
           </>
@@ -536,7 +577,12 @@ export default function AndroidView() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] bg-[#F8F9FB] dark:bg-[#141720] rounded-t-[32px] sm:rounded-[32px] p-5 pb-7 border-t sm:border border-slate-200/70 dark:border-slate-800 shadow-2xl space-y-4"
+            style={{
+              paddingBottom: 'calc(1.75rem + var(--sab))',
+              paddingLeft: 'max(1.25rem, var(--sal))',
+              paddingRight: 'max(1.25rem, var(--sar))',
+            }}
+            className="w-full max-w-[540px] bg-[#F8F9FB] dark:bg-[#141720] rounded-t-[32px] sm:rounded-[32px] pt-5 border-t sm:border border-slate-200/70 dark:border-slate-800 shadow-2xl space-y-4"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto -mt-1" />
 
@@ -648,7 +694,10 @@ export default function AndroidView() {
 
       {/* Minimal Floating Toast Notification */}
       {toast && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#0B0D12] dark:bg-white text-white dark:text-slate-950 text-xs font-bold shadow-lg pointer-events-none">
+        <div
+          style={{ top: 'calc(1rem + var(--sat))' }}
+          className="fixed left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-full bg-[#0B0D12] dark:bg-white text-white dark:text-slate-950 text-xs font-bold shadow-lg pointer-events-none text-center"
+        >
           {toast.text}
         </div>
       )}

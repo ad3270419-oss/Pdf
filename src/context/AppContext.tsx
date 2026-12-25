@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import { ToolId } from '../data/toolsCatalog';
 import { SaveFileResult, ensureExportFolders, saveFile } from '../utils/nativeSave';
 
@@ -126,6 +127,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+
+    const themeColor = isDarkEffective ? '#0B0D12' : '#F8F9FB';
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', themeColor);
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      void SystemBars.setStyle({
+        style: isDarkEffective ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+      }).catch(() => {
+        // ignore if unsupported on older WebView/runtime
+      });
     }
   }, [isDarkEffective]);
 
