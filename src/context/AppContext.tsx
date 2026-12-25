@@ -48,6 +48,7 @@ interface AppContextValue {
   toggleQuickTheme: () => void;
   recordExport: (params: ExportParams) => void;
   saveAndRecordExport: (params: ExportParams) => Promise<SaveFileResult>;
+  getRecentBlob: (historyId: string) => Blob | null;
   toast: ToastMessage | null;
 }
 
@@ -101,6 +102,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
   );
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const recentBlobsRef = React.useRef<Map<string, Blob>>(new Map());
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -179,6 +181,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const clearHistory = useCallback(() => {
     hapticTap();
+    recentBlobsRef.current.clear();
     setHistory([]);
     showToast('History cleared');
   }, [hapticTap, showToast]);
@@ -186,10 +189,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const removeHistoryItem = useCallback(
     (id: string) => {
       hapticTap();
+      recentBlobsRef.current.delete(id);
       setHistory((prev) => prev.filter((item) => item.id !== id));
     },
     [hapticTap]
   );
+
+  const getRecentBlob = useCallback((historyId: string): Blob | null => {
+    return recentBlobsRef.current.get(historyId) ?? null;
+  }, []);
 
   const saveAndRecordExport = useCallback(
     async ({
@@ -202,8 +210,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }: ExportParams): Promise<SaveFileResult> => {
       hapticTap();
       const appendHistoryAndToast = (savedName: string, savedPath?: string) => {
+        const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         const entry: HistoryEntry = {
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          id,
           toolId,
           toolTitle,
           category,
@@ -211,6 +220,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           sizeBytes: blob.size,
           timestamp: Date.now(),
         };
+        recentBlobsRef.current.set(id, blob);
+        while (recentBlobsRef.current.size > 12) {
+          const oldestKey = recentBlobsRef.current.keys().next().value;
+          if (!oldestKey) break;
+          recentBlobsRef.current.delete(oldestKey);
+        }
         setHistory((prev) => [entry, ...prev].slice(0, settings.historyLimit));
         showToast(savedPath ? `Saved to ${savedPath}` : `Saved ${savedName}`);
       };
@@ -258,6 +273,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toggleQuickTheme,
         recordExport,
         saveAndRecordExport,
+        getRecentBlob,
         toast,
       }}
     >

@@ -22,7 +22,7 @@ import {
 } from '../../../utils/pdf/pdfUtils';
 import { renderPdfPagesToImages } from '../../../utils/pdf/pdfEngine';
 import { formatBytes } from '../../../utils/image/imageUtils';
-import { sanitiseFilename, shareFile } from '../../../utils/nativeSave';
+import { sanitiseFilename, saveFile, shareFile } from '../../../utils/nativeSave';
 import { useAppContext } from '../../../context/AppContext';
 
 interface QueuedImage {
@@ -38,6 +38,7 @@ interface FinishedPdf {
   pageCount: number;
   reachedTarget: boolean;
   previewUrls: string[];
+  previewBlobs: Blob[];
 }
 
 const QUALITY_OPTIONS: { id: ImageToPdfQuality; label: string; hint: string }[] = [
@@ -218,6 +219,7 @@ export default function ImageToPdfTool() {
 
       setProgressText('Building PDF preview...');
       let previewUrls: string[] = [];
+      let previewBlobs: Blob[] = [];
       try {
         const previewFile = new File([blob], savedFilename, { type: 'application/pdf' });
         const rendered = await renderPdfPagesToImages(previewFile, {
@@ -226,9 +228,11 @@ export default function ImageToPdfTool() {
           quality: 0.78,
         });
         previewUrls = rendered.pages.map((p) => URL.createObjectURL(p.blob));
+        previewBlobs = rendered.pages.map((p) => p.blob);
       } catch {
         // If preview rendering fails on a low-memory phone, still show the saved PDF card
         previewUrls = [];
+        previewBlobs = [];
       }
 
       clearFinishedPreview();
@@ -239,6 +243,7 @@ export default function ImageToPdfTool() {
         pageCount: items.length,
         reachedTarget: result.reachedTarget,
         previewUrls,
+        previewBlobs,
       });
       setPreviewPageIndex(0);
     } catch (err) {
@@ -390,6 +395,34 @@ export default function ImageToPdfTool() {
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+          )}
+
+          {finishedPdf.previewBlobs[previewPageIndex] && (
+            <button
+              type="button"
+              onClick={() => {
+                hapticTap();
+                const pageBlob = finishedPdf.previewBlobs[previewPageIndex];
+                const stem = finishedPdf.filename.replace(/\.pdf$/i, '');
+                const imgName = sanitiseFilename(`${stem}_Page${previewPageIndex + 1}.jpg`);
+                setErrorMessage(null);
+                void saveFile(pageBlob, imgName, 'image/jpeg').then((res) => {
+                  if (res.ok) {
+                    setActionMessage(
+                      res.savedPath
+                        ? `Saved page ${previewPageIndex + 1} image to ${res.savedPath}`
+                        : `Saved ${res.filename || imgName}`
+                    );
+                  } else if (res.method === 'error') {
+                    setErrorMessage(res.message || 'Could not save page image.');
+                  }
+                });
+              }}
+              className="w-full min-h-[42px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-[#F43F5E]" />
+              Save Page {previewPageIndex + 1} as Image
+            </button>
           )}
         </div>
 

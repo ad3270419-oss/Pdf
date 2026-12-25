@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Upload } from 'lucide-react';
 import { generatePdfFromText, pdfBytesToBlob, TextToPdfConfig } from '../../../utils/pdf/pdfUtils';
 import { renderPdfPagesToImages } from '../../../utils/pdf/pdfEngine';
+import { saveFile } from '../../../utils/nativeSave';
 import { useAppContext } from '../../../context/AppContext';
 import {
   OutputFileNameInput,
@@ -26,24 +27,26 @@ export default function TextToPdfTool() {
   const [outputName, setOutputName] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
-  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+  const [previewPages, setPreviewPages] = useState<{ blob: Blob; url: string; pageNumber: number }[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number>(0);
+  const [pageSavedNote, setPageSavedNote] = useState<string | null>(null);
 
-  const previewUrlsRef = useRef<string[]>([]);
-  previewUrlsRef.current = previewUrls;
+  const previewPagesRef = useRef<{ blob: Blob; url: string; pageNumber: number }[]>([]);
+  previewPagesRef.current = previewPages;
 
   useEffect(() => {
     return () => {
-      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      previewPagesRef.current.forEach((p) => URL.revokeObjectURL(p.url));
     };
   }, []);
 
   const clearPreview = () => {
-    setPreviewUrls((prev) => {
-      prev.forEach((url) => URL.revokeObjectURL(url));
+    setPreviewPages((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.url));
       return [];
     });
     setPreviewIndex(0);
+    setPageSavedNote(null);
   };
 
   const handleTxtUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -99,7 +102,13 @@ export default function TextToPdfTool() {
           new File([blob], finalName, { type: 'application/pdf' }),
           { format: 'jpeg', scale: 1.0, quality: 0.78 }
         );
-        setPreviewUrls(rendered.pages.map((p) => URL.createObjectURL(p.blob)));
+        setPreviewPages(
+          rendered.pages.map((p) => ({
+            blob: p.blob,
+            url: URL.createObjectURL(p.blob),
+            pageNumber: p.pageNumber,
+          }))
+        );
         setPreviewIndex(0);
       } catch {
         // Skip preview gracefully if memory is low
@@ -217,29 +226,32 @@ export default function TextToPdfTool() {
         <SavedSharePanel saved={savedExport} />
       </div>
 
-      {previewUrls.length > 0 && (
+      {previewPages.length > 0 && (
         <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
           <div className="flex items-center justify-between px-1">
             <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
               PDF Preview
             </span>
             <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-              Page {previewIndex + 1} of {previewUrls.length}
+              Page {previewIndex + 1} of {previewPages.length}
             </span>
           </div>
           <div className="rounded-2xl bg-slate-100 dark:bg-[#0B0D12] p-3 flex items-center justify-center min-h-[220px]">
             <img
-              src={previewUrls[previewIndex]}
+              src={previewPages[previewIndex].url}
               alt={`PDF page ${previewIndex + 1}`}
               className="max-h-[380px] w-auto rounded-lg shadow-md border border-slate-200/80 dark:border-slate-800"
             />
           </div>
-          {previewUrls.length > 1 && (
+          {previewPages.length > 1 && (
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={previewIndex === 0}
-                onClick={() => setPreviewIndex((p) => Math.max(0, p - 1))}
+                onClick={() => {
+                  setPreviewIndex((p) => Math.max(0, p - 1));
+                  setPageSavedNote(null);
+                }}
                 className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -247,14 +259,46 @@ export default function TextToPdfTool() {
               </button>
               <button
                 type="button"
-                disabled={previewIndex >= previewUrls.length - 1}
-                onClick={() => setPreviewIndex((p) => Math.min(previewUrls.length - 1, p + 1))}
+                disabled={previewIndex >= previewPages.length - 1}
+                onClick={() => {
+                  setPreviewIndex((p) => Math.min(previewPages.length - 1, p + 1));
+                  setPageSavedNote(null);
+                }}
                 className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
               >
                 Next
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              hapticTap();
+              const page = previewPages[previewIndex];
+              const base = (outputName || config.title || 'PocketForge_Notes')
+                .trim()
+                .replace(/\.pdf$/i, '');
+              const imgName = formatNamedOutput(`${base}_Page${page.pageNumber}`, 'Page', '.jpg');
+              void saveFile(page.blob, imgName, 'image/jpeg').then((res) => {
+                if (res.ok) {
+                  setPageSavedNote(
+                    res.savedPath
+                      ? `Saved page image to ${res.savedPath}`
+                      : `Saved ${res.filename || imgName}`
+                  );
+                }
+              });
+            }}
+            className="w-full min-h-[42px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#F43F5E]" />
+            Save Page {previewIndex + 1} as Image
+          </button>
+          {pageSavedNote && (
+            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 px-1">
+              {pageSavedNote}
+            </p>
           )}
         </div>
       )}

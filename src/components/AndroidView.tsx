@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   FileText,
   Image as ImageIcon,
+  ImagePlus,
   Headphones,
   Layers,
   Zap,
@@ -249,11 +250,33 @@ export default function AndroidView() {
                     </div>
                   </button>
 
-                  {/* CORE ENGINES 2x2 Minimal Grid (Matches Screenshot 2) */}
+                  {/* CORE ENGINES: Most-used Image to PDF + 2x2 Grid */}
                   <section className="space-y-3">
                     <h2 className="px-1 text-[11px] font-bold tracking-[0.14em] text-slate-400 dark:text-slate-500 uppercase">
                       CORE ENGINES
                     </h2>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenTool('image-to-pdf')}
+                      className="w-full text-left bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-emerald-200/70 dark:border-emerald-500/30 hover:border-emerald-300 dark:hover:border-emerald-500/50 active:scale-[0.98] transition-all cursor-pointer flex items-center justify-between gap-3.5"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <ImagePlus className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[16px] font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+                            Image to PDF
+                          </div>
+                          <div className="text-[10px] font-bold tracking-[0.12em] text-emerald-600 dark:text-emerald-400 uppercase mt-1 truncate">
+                            PHOTOS TO PDF · MOST USED
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
+                    </button>
+
                     <div className="grid grid-cols-2 gap-3.5">
                       {CORE_ENGINES.map((engine) => {
                         const Icon = engine.icon;
@@ -470,6 +493,30 @@ export default function AndroidView() {
             </div>
 
             <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickSheetOpen(false);
+                  handleOpenTool('image-to-pdf');
+                }}
+                className="w-full p-4 rounded-[24px] bg-white dark:bg-[#0B0D12] border border-emerald-200/70 dark:border-emerald-500/30 shadow-[0_2px_10px_rgba(15,23,42,0.03)] active:scale-[0.985] transition-transform flex items-center justify-between gap-3.5 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <ImagePlus className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-[15px] font-bold text-slate-900 dark:text-white">
+                      Image to PDF
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      Combine photos into one PDF
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleQuickSheetSelect('pdf')}

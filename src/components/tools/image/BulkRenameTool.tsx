@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import JSZip from 'jszip';
-import { Upload, FolderArchive, Sparkles, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
+import { Upload, FolderArchive, Sparkles, Trash2, ArrowUp, ArrowDown, Download } from 'lucide-react';
 import { useAppContext } from '../../../context/AppContext';
+import { formatBytes } from '../../../utils/image/imageUtils';
+import { saveFile } from '../../../utils/nativeSave';
 import {
   OutputFileNameInput,
   SavedExportState,
@@ -176,12 +178,36 @@ export default function BulkRenameTool() {
               {items.map((item, idx) => (
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11px] text-slate-400 truncate">{item.file.name}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {item.file.name} · {formatBytes(item.file.size)}
+                    </div>
                     <div className="text-xs font-mono font-bold text-slate-900 dark:text-white truncate tabular-nums">
                       → {formatTargetFilename(idx, item.ext)}
                     </div>
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`Save ${formatTargetFilename(idx, item.ext)}`}
+                      onClick={() => {
+                        hapticTap();
+                        const targetName = formatTargetFilename(idx, item.ext);
+                        void saveFile(item.file, targetName, item.file.type || undefined).then(
+                          (res) => {
+                            if (res.ok) {
+                              setSavedExport({
+                                blob: item.file,
+                                filename: res.filename || targetName,
+                                savedPath: res.savedPath,
+                              });
+                            }
+                          }
+                        );
+                      }}
+                      className="p-2 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       disabled={idx === 0}

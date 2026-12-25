@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { AlertCircle, CheckCircle2, Share2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Download, Share2 } from 'lucide-react';
 import { formatBytes } from '../../../utils/image/imageUtils';
-import { sanitiseFilename, shareFile } from '../../../utils/nativeSave';
+import { sanitiseFilename, saveFile, shareFile } from '../../../utils/nativeSave';
 
 interface OutputFileNameInputProps {
   value: string;
@@ -61,14 +61,51 @@ export interface SavedExportState {
 
 interface SavedSharePanelProps {
   saved: SavedExportState | null;
+  saveLabel?: string;
+  shareLabel?: string;
+  onSaveAgain?: () => Promise<void>;
   onError?: (message: string) => void;
 }
 
-export function SavedSharePanel({ saved, onError }: SavedSharePanelProps) {
+export function SavedSharePanel({
+  saved,
+  saveLabel = 'Save Copy',
+  shareLabel = 'Share',
+  onSaveAgain,
+  onError,
+}: SavedSharePanelProps) {
+  const [isSaving, setIsSaving] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [savedToast, setSavedToast] = useState<string | null>(null);
 
   if (!saved) return null;
+
+  const handleSave = async () => {
+    setIsSaving(true);
+    setLocalError(null);
+    setSavedToast(null);
+    try {
+      if (onSaveAgain) {
+        await onSaveAgain();
+        return;
+      }
+      const res = await saveFile(saved.blob, saved.filename, saved.blob.type || undefined);
+      if (res.ok) {
+        setSavedToast(
+          res.savedPath
+            ? `Saved copy to ${res.savedPath}`
+            : `Saved ${res.filename || saved.filename}`
+        );
+      } else if (res.method === 'error') {
+        const msg = res.message || 'Could not save this file.';
+        setLocalError(msg);
+        onError?.(msg);
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const handleShare = async () => {
     setIsSharing(true);
@@ -97,9 +134,11 @@ export function SavedSharePanel({ saved, onError }: SavedSharePanelProps) {
             </span>
           </div>
           <div className="text-[11px] font-medium opacity-90">
-            {saved.savedPath
-              ? `Saved to ${saved.savedPath}`
-              : 'Saved to your device Downloads'}
+            {savedToast
+              ? savedToast
+              : saved.savedPath
+                ? `Saved to ${saved.savedPath}`
+                : 'Saved to your device Downloads'}
           </div>
           {saved.note && <div className="text-[11px] opacity-85">{saved.note}</div>}
         </div>
@@ -112,15 +151,27 @@ export function SavedSharePanel({ saved, onError }: SavedSharePanelProps) {
         </div>
       )}
 
-      <button
-        type="button"
-        disabled={isSharing}
-        onClick={handleShare}
-        className="w-full min-h-[46px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-2 active:scale-[0.985] transition-all cursor-pointer"
-      >
-        <Share2 className="w-4 h-4 text-[#F43F5E]" />
-        {isSharing ? 'Opening Share...' : 'Share File'}
-      </button>
+      <div className="grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          disabled={isSaving}
+          onClick={handleSave}
+          className="min-h-[46px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-1.5 active:scale-[0.985] transition-all cursor-pointer"
+        >
+          <Download className="w-4 h-4 text-[#F43F5E]" />
+          {isSaving ? 'Saving...' : saveLabel}
+        </button>
+
+        <button
+          type="button"
+          disabled={isSharing}
+          onClick={handleShare}
+          className="min-h-[46px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-1.5 active:scale-[0.985] transition-all cursor-pointer"
+        >
+          <Share2 className="w-4 h-4 text-[#F43F5E]" />
+          {isSharing ? 'Opening...' : shareLabel}
+        </button>
+      </div>
     </div>
   );
 }

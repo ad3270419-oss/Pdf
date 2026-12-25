@@ -5,10 +5,13 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   FilePlus2,
+  Share2,
   Sparkles,
   Trash2,
   Upload,
@@ -38,6 +41,7 @@ import {
   unlockPdf,
 } from '../../../utils/pdf/pdfEngine';
 import { formatBytes } from '../../../utils/image/imageUtils';
+import { saveFile, shareFile } from '../../../utils/nativeSave';
 import { useAppContext } from '../../../context/AppContext';
 import {
   OutputFileNameInput,
@@ -156,23 +160,43 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
   const [progressText, setProgressText] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
-  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+  const [previewPages, setPreviewPages] = useState<
+    { blob: Blob; url: string; pageNumber: number }[]
+  >([]);
   const [previewIndex, setPreviewIndex] = useState<number>(0);
+  const [galleryImages, setGalleryImages] = useState<
+    { id: string; label: string; filename: string; blob: Blob; url: string }[]
+  >([]);
+  const [galleryNotes, setGalleryNotes] = useState<Record<string, string>>({});
+  const [pageSavedNote, setPageSavedNote] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState<boolean>(false);
 
-  const previewUrlsRef = useRef<string[]>([]);
-  previewUrlsRef.current = previewUrls;
+  const previewPagesRef = useRef<{ blob: Blob; url: string; pageNumber: number }[]>([]);
+  previewPagesRef.current = previewPages;
+  const galleryRef = useRef<
+    { id: string; label: string; filename: string; blob: Blob; url: string }[]
+  >([]);
+  galleryRef.current = galleryImages;
 
   useEffect(() => {
     return () => {
-      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      previewPagesRef.current.forEach((p) => URL.revokeObjectURL(p.url));
+      galleryRef.current.forEach((img) => URL.revokeObjectURL(img.url));
     };
   }, []);
 
   const clearPreview = () => {
-    setPreviewUrls((prev) => {
-      prev.forEach((url) => URL.revokeObjectURL(url));
+    setPreviewPages((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.url));
       return [];
     });
+    setGalleryImages((prev) => {
+      prev.forEach((img) => URL.revokeObjectURL(img.url));
+      return [];
+    });
+    setGalleryNotes({});
+    setPageSavedNote(null);
+    setCopiedText(false);
     setPreviewIndex(0);
   };
 
@@ -294,7 +318,13 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           new File([blob], finalName, { type: 'application/pdf' }),
           { format: 'jpeg', scale: 1.0, quality: 0.78 }
         );
-        setPreviewUrls(rendered.pages.map((p) => URL.createObjectURL(p.blob)));
+        setPreviewPages(
+          rendered.pages.map((p) => ({
+            blob: p.blob,
+            url: URL.createObjectURL(p.blob),
+            pageNumber: p.pageNumber,
+          }))
+        );
         setPreviewIndex(0);
       } catch {
         // Preview is optional if device runs short on memory
@@ -413,6 +443,15 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           quality: preset.quality,
           onProgress: reportProgress,
         });
+        setGalleryImages(
+          result.pages.map((p) => ({
+            id: `page_${p.pageNumber}`,
+            label: `Page ${p.pageNumber}`,
+            filename: p.filename,
+            blob: p.blob,
+            url: URL.createObjectURL(p.blob),
+          }))
+        );
         if (result.pages.length === 1) {
           const single = result.pages[0];
           const ext = imageFormat === 'jpeg' ? '.jpg' : '.png';
@@ -432,7 +471,7 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           await saveAndShow(
             zipBlob,
             chosenName('.zip'),
-            `Saved ${result.pages.length} page image(s) as ZIP.`,
+            `Saved ${result.pages.length} page image(s) as ZIP. You can also save individual pages below.`,
             false
           );
         }
@@ -444,27 +483,38 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
         );
         if (result.images.length === 0) {
           setInfoMessage('No embedded photos or images were found inside this PDF.');
-        } else if (result.images.length === 1) {
-          const only = result.images[0];
-          await saveAndShow(
-            only.blob,
-            chosenName('.png'),
-            `Extracted 1 image (${only.width}×${only.height}).`,
-            false
-          );
         } else {
-          setProgressText('Packing extracted images into ZIP...');
-          const zip = new JSZip();
-          for (const img of result.images) {
-            zip.file(img.filename, img.blob);
-          }
-          const zipBlob = await zip.generateAsync({ type: 'blob' });
-          await saveAndShow(
-            zipBlob,
-            chosenName('.zip'),
-            `Extracted ${result.images.length} image(s) as ZIP.`,
-            false
+          setGalleryImages(
+            result.images.map((img, i) => ({
+              id: `img_${i}_${img.filename}`,
+              label: `Page ${img.pageNumber} · ${img.width}×${img.height}`,
+              filename: img.filename,
+              blob: img.blob,
+              url: URL.createObjectURL(img.blob),
+            }))
           );
+          if (result.images.length === 1) {
+            const only = result.images[0];
+            await saveAndShow(
+              only.blob,
+              chosenName('.png'),
+              `Extracted 1 image (${only.width}×${only.height}).`,
+              false
+            );
+          } else {
+            setProgressText('Packing extracted images into ZIP...');
+            const zip = new JSZip();
+            for (const img of result.images) {
+              zip.file(img.filename, img.blob);
+            }
+            const zipBlob = await zip.generateAsync({ type: 'blob' });
+            await saveAndShow(
+              zipBlob,
+              chosenName('.zip'),
+              `Extracted ${result.images.length} image(s) as ZIP. You can also save individual images below.`,
+              false
+            );
+          }
         }
       } else if (toolId === 'pdf-grayscale') {
         const result = await convertPdfToGrayscale(primary, reportProgress);
@@ -855,9 +905,61 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
           />
 
           {extractedText && (
-            <pre className="p-3.5 rounded-2xl bg-slate-100 dark:bg-[#0B0D12] text-xs font-mono text-slate-700 dark:text-slate-300 overflow-x-auto max-h-64 overflow-y-auto whitespace-pre-wrap">
-              {extractedText}
-            </pre>
+            <div className="space-y-2">
+              <pre className="p-3.5 rounded-2xl bg-slate-100 dark:bg-[#0B0D12] text-xs font-mono text-slate-700 dark:text-slate-300 overflow-x-auto max-h-64 overflow-y-auto whitespace-pre-wrap">
+                {extractedText}
+              </pre>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    void navigator.clipboard?.writeText(extractedText).then(() => {
+                      setCopiedText(true);
+                      setTimeout(() => setCopiedText(false), 1800);
+                    });
+                  }}
+                  className="min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedText ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-[#F43F5E]" />
+                  )}
+                  {copiedText ? 'Copied!' : 'Copy Text'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    const primaryName = files[0]?.name || 'Document.pdf';
+                    const fallback = getDefaultBaseName(toolId, primaryName, files.length);
+                    const txtName = formatNamedOutput(outputName, fallback, '.txt');
+                    const txtBlob = new Blob([extractedText], {
+                      type: 'text/plain;charset=utf-8',
+                    });
+                    void saveAndRecordExport({
+                      blob: txtBlob,
+                      filename: txtName,
+                      toolId,
+                      toolTitle,
+                      category: 'pdf',
+                      forceDownload: true,
+                    }).then((res) => {
+                      setSavedExport({
+                        blob: txtBlob,
+                        filename: res.filename || txtName,
+                        savedPath: res.savedPath,
+                      });
+                    });
+                  }}
+                  className="min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#F43F5E]" />
+                  Save .TXT
+                </button>
+              </div>
+            </div>
           )}
 
           {errorMessage && (
@@ -887,30 +989,120 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
         </div>
       )}
 
+      {/* Individual Images Gallery (PDF to Image & Extract Images) */}
+      {galleryImages.length > 0 && (
+        <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
+              Individual Images
+            </span>
+            <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">
+              {galleryImages.length} {galleryImages.length === 1 ? 'image' : 'images'}
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {galleryImages.map((img) => (
+              <div
+                key={img.id}
+                className="rounded-2xl bg-slate-50 dark:bg-[#0B0D12] p-3 border border-slate-100 dark:border-slate-800 space-y-2.5"
+              >
+                <div className="flex items-center gap-3">
+                  <img
+                    src={img.url}
+                    alt={img.label}
+                    className="w-16 h-20 rounded-xl object-contain bg-white dark:bg-[#141720] border border-slate-200/70 dark:border-slate-700 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {img.label}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">{img.filename}</div>
+                    <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                      {formatBytes(img.blob.size)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticTap();
+                      void saveFile(img.blob, img.filename, img.blob.type || undefined).then(
+                        (res) => {
+                          if (res.ok) {
+                            setGalleryNotes((prev) => ({
+                              ...prev,
+                              [img.id]: res.savedPath
+                                ? `Saved to ${res.savedPath}`
+                                : `Saved ${res.filename || img.filename}`,
+                            }));
+                          } else if (res.method === 'error') {
+                            setGalleryNotes((prev) => ({
+                              ...prev,
+                              [img.id]: res.message || 'Could not save image.',
+                            }));
+                          }
+                        }
+                      );
+                    }}
+                    className="min-h-[38px] rounded-xl bg-white dark:bg-[#141720] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#F43F5E]" />
+                    Save Image
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticTap();
+                      void shareFile(img.blob, img.filename);
+                    }}
+                    className="min-h-[38px] rounded-xl bg-white dark:bg-[#141720] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-[#F43F5E]" />
+                    Share
+                  </button>
+                </div>
+
+                {galleryNotes[img.id] && (
+                  <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 px-1">
+                    {galleryNotes[img.id]}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Finished PDF Preview */}
-      {previewUrls.length > 0 && (
+      {previewPages.length > 0 && (
         <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
           <div className="flex items-center justify-between px-1">
             <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
               PDF Preview
             </span>
             <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-              Page {previewIndex + 1} of {previewUrls.length}
+              Page {previewIndex + 1} of {previewPages.length}
             </span>
           </div>
           <div className="rounded-2xl bg-slate-100 dark:bg-[#0B0D12] p-3 flex items-center justify-center min-h-[220px]">
             <img
-              src={previewUrls[previewIndex]}
+              src={previewPages[previewIndex].url}
               alt={`PDF page ${previewIndex + 1}`}
               className="max-h-[380px] w-auto rounded-lg shadow-md border border-slate-200/80 dark:border-slate-800"
             />
           </div>
-          {previewUrls.length > 1 && (
+          {previewPages.length > 1 && (
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={previewIndex === 0}
-                onClick={() => setPreviewIndex((p) => Math.max(0, p - 1))}
+                onClick={() => {
+                  setPreviewIndex((p) => Math.max(0, p - 1));
+                  setPageSavedNote(null);
+                }}
                 className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -918,14 +1110,46 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
               </button>
               <button
                 type="button"
-                disabled={previewIndex >= previewUrls.length - 1}
-                onClick={() => setPreviewIndex((p) => Math.min(previewUrls.length - 1, p + 1))}
+                disabled={previewIndex >= previewPages.length - 1}
+                onClick={() => {
+                  setPreviewIndex((p) => Math.min(previewPages.length - 1, p + 1));
+                  setPageSavedNote(null);
+                }}
                 className="min-h-[40px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs font-bold disabled:opacity-35 flex items-center justify-center gap-1 cursor-pointer"
               >
                 Next
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              hapticTap();
+              const page = previewPages[previewIndex];
+              const base = (outputName || files[0]?.name || 'Document')
+                .trim()
+                .replace(/\.pdf$/i, '');
+              const imgName = formatNamedOutput(`${base}_Page${page.pageNumber}`, 'Page', '.jpg');
+              void saveFile(page.blob, imgName, 'image/jpeg').then((res) => {
+                if (res.ok) {
+                  setPageSavedNote(
+                    res.savedPath
+                      ? `Saved page image to ${res.savedPath}`
+                      : `Saved ${res.filename || imgName}`
+                  );
+                }
+              });
+            }}
+            className="w-full min-h-[42px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#F43F5E]" />
+            Save Page {previewIndex + 1} as Image
+          </button>
+          {pageSavedNote && (
+            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 px-1">
+              {pageSavedNote}
+            </p>
           )}
         </div>
       )}
