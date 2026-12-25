@@ -57,6 +57,7 @@ export interface SavedExportState {
   filename: string;
   savedPath?: string;
   note?: string;
+  folderCategory?: 'pdf' | 'image' | 'audio';
 }
 
 interface SavedSharePanelProps {
@@ -90,7 +91,12 @@ export function SavedSharePanel({
         await onSaveAgain();
         return;
       }
-      const res = await saveFile(saved.blob, saved.filename, saved.blob.type || undefined);
+      const res = await saveFile(
+        saved.blob,
+        saved.filename,
+        saved.blob.type || undefined,
+        saved.folderCategory
+      );
       if (res.ok) {
         setSavedToast(
           res.savedPath

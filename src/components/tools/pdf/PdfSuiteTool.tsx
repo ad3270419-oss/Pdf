@@ -293,7 +293,8 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
     blob: Blob,
     filename: string,
     note?: string,
-    buildPdfPreview = false
+    buildPdfPreview = false,
+    folderCategory?: 'pdf' | 'image' | 'audio'
   ) => {
     const saveRes = await saveAndRecordExport({
       blob,
@@ -301,6 +302,7 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
       toolId,
       toolTitle,
       category: 'pdf',
+      folderCategory,
       forceDownload: true,
     });
     const finalName = saveRes.filename || filename;
@@ -309,6 +311,7 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
       filename: finalName,
       savedPath: saveRes.savedPath,
       note,
+      folderCategory,
     });
 
     if (buildPdfPreview) {
@@ -459,7 +462,8 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             single.blob,
             chosenName(ext),
             `Saved page 1 as ${imageFormat.toUpperCase()}.`,
-            false
+            false,
+            'image'
           );
         } else {
           setProgressText('Packing images into ZIP...');
@@ -472,7 +476,8 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
             zipBlob,
             chosenName('.zip'),
             `Saved ${result.pages.length} page image(s) as ZIP. You can also save individual pages below.`,
-            false
+            false,
+            'image'
           );
         }
       } else if (toolId === 'pdf-extract-images') {
@@ -499,7 +504,8 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
               only.blob,
               chosenName('.png'),
               `Extracted 1 image (${only.width}×${only.height}).`,
-              false
+              false,
+              'image'
             );
           } else {
             setProgressText('Packing extracted images into ZIP...');
@@ -512,7 +518,8 @@ export default function PdfSuiteTool({ toolId, toolTitle }: PdfSuiteToolProps) {
               zipBlob,
               chosenName('.zip'),
               `Extracted ${result.images.length} image(s) as ZIP. You can also save individual images below.`,
-              false
+              false,
+              'image'
             );
           }
         }

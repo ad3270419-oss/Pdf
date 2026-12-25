@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { ToolId } from '../data/toolsCatalog';
-import { SaveFileResult, saveFile } from '../utils/nativeSave';
+import { SaveFileResult, ensureExportFolders, saveFile } from '../utils/nativeSave';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -34,6 +34,7 @@ interface ExportParams {
   toolId: ToolId;
   toolTitle: string;
   category: 'pdf' | 'image' | 'audio';
+  folderCategory?: 'pdf' | 'image' | 'audio';
   forceDownload?: boolean;
 }
 
@@ -103,6 +104,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const recentBlobsRef = React.useRef<Map<string, Blob>>(new Map());
+
+  useEffect(() => {
+    void ensureExportFolders();
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -206,6 +211,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toolId,
       toolTitle,
       category,
+      folderCategory,
       forceDownload = true,
     }: ExportParams): Promise<SaveFileResult> => {
       hapticTap();
@@ -232,7 +238,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       if (forceDownload || settings.autoDownload) {
         try {
-          const result = await saveFile(blob, filename, blob.type || undefined);
+          const result = await saveFile(
+            blob,
+            filename,
+            blob.type || undefined,
+            folderCategory || category
+          );
           if (result.ok) {
             appendHistoryAndToast(result.filename || filename, result.savedPath);
           } else if (result.method === 'error') {

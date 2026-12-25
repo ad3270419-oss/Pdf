@@ -129,14 +129,82 @@ function splitNameAndExt(filename: string): { stem: string; ext: string } {
   return { stem: filename, ext: '' };
 }
 
-async function resolveUniqueDocumentsName(baseFilename: string): Promise<string> {
+export type ExportFolderCategory = 'pdf' | 'image' | 'audio';
+
+const FOLDER_NAMES: Record<ExportFolderCategory, string> = {
+  pdf: 'PDF',
+  image: 'Image',
+  audio: 'Audio',
+};
+
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif', '.avif', '.svg']);
+const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.aac', '.flac', '.opus']);
+const DOC_EXTENSIONS = new Set(['.pdf', '.txt', '.md', '.doc', '.docx']);
+
+/**
+ * Determines which PocketForge subfolder ("PDF", "Image", or "Audio") a file belongs in.
+ * Checks file extension and MIME type first so image/audio outputs from PDF tools land in Image/Audio,
+ * then falls back to the provided category hint (useful for .zip archives).
+ */
+export function resolveExportSubfolder(
+  filename: string,
+  mimeType?: string,
+  categoryHint?: ExportFolderCategory
+): string {
+  const lower = (filename || '').toLowerCase();
+  const dotIdx = lower.lastIndexOf('.');
+  const ext = dotIdx !== -1 ? lower.slice(dotIdx) : '';
+  const mime = (mimeType || '').toLowerCase();
+
+  if (IMAGE_EXTENSIONS.has(ext) || mime.startsWith('image/')) {
+    return FOLDER_NAMES.image;
+  }
+  if (AUDIO_EXTENSIONS.has(ext) || mime.startsWith('audio/')) {
+    return FOLDER_NAMES.audio;
+  }
+  if (DOC_EXTENSIONS.has(ext) || mime === 'application/pdf' || mime.startsWith('text/')) {
+    return FOLDER_NAMES.pdf;
+  }
+  if (categoryHint) {
+    return FOLDER_NAMES[categoryHint];
+  }
+  return FOLDER_NAMES.pdf;
+}
+
+/**
+ * Ensures Documents/PocketForge/{PDF,Image,Audio} exist on Android/iOS so users see all 3 folders right away.
+ */
+export async function ensureExportFolders(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const perm = await Filesystem.checkPermissions();
+    if (perm.publicStorage !== 'granted') {
+      return;
+    }
+    for (const folder of Object.values(FOLDER_NAMES)) {
+      try {
+        await Filesystem.mkdir({
+          path: `${APP_EXPORT_FOLDER}/${folder}`,
+          directory: Directory.Documents,
+          recursive: true,
+        });
+      } catch {
+        // Folder already exists or cannot be created yet
+      }
+    }
+  } catch {
+    // Ignore on platforms where folder pre-creation is unnecessary
+  }
+}
+
+async function resolveUniqueDocumentsName(folderPath: string, baseFilename: string): Promise<string> {
   const { stem, ext } = splitNameAndExt(baseFilename);
   let candidate = baseFilename;
 
   for (let i = 2; i <= 50; i++) {
     try {
       await Filesystem.stat({
-        path: `${APP_EXPORT_FOLDER}/${candidate}`,
+        path: `${folderPath}/${candidate}`,
         directory: Directory.Documents,
       });
       // Already exists, try next numbered name
@@ -155,7 +223,7 @@ async function resolveUniqueDocumentsName(baseFilename: string): Promise<string>
 
 /**
  * Saves an exported Blob directly to device storage WITHOUT opening the Share sheet:
- * - On Capacitor native (Android/iOS): saves to Documents/PocketForge/<filename>.
+ * - On Capacitor native (Android/iOS): saves inside Documents/PocketForge/{PDF|Image|Audio}/<filename>.
  *   On Android 10 and older, requests public storage permission if needed.
  *   Falls back to app Data directory only if Documents cannot be written.
  * - On web: triggers a normal browser download.
@@ -163,7 +231,8 @@ async function resolveUniqueDocumentsName(baseFilename: string): Promise<string>
 export async function saveFile(
   blob: Blob,
   filename: string,
-  _mimeType?: string
+  mimeType?: string,
+  categoryHint?: ExportFolderCategory
 ): Promise<SaveFileResult> {
   if (!Capacitor.isNativePlatform()) {
     triggerBlobDownload(blob, filename);
@@ -171,6 +240,8 @@ export async function saveFile(
   }
 
   const safeName = sanitiseFilename(filename);
+  const subfolder = resolveExportSubfolder(safeName, mimeType || blob.type, categoryHint);
+  const folderPath = `${APP_EXPORT_FOLDER}/${subfolder}`;
 
   try {
     const base64Data = await blobToBase64(blob);
@@ -186,8 +257,8 @@ export async function saveFile(
     }
 
     try {
-      const uniqueName = await resolveUniqueDocumentsName(safeName);
-      const targetPath = `${APP_EXPORT_FOLDER}/${uniqueName}`;
+      const uniqueName = await resolveUniqueDocumentsName(folderPath, safeName);
+      const targetPath = `${folderPath}/${uniqueName}`;
       await Filesystem.writeFile({
         path: targetPath,
         data: base64Data,
@@ -202,7 +273,7 @@ export async function saveFile(
       };
     } catch {
       // Fallback to private app Data folder using a unique subfolder so the filename stays clean
-      const fallbackPath = `${APP_EXPORT_FOLDER}/${Date.now()}/${safeName}`;
+      const fallbackPath = `${folderPath}/${Date.now()}/${safeName}`;
       await Filesystem.writeFile({
         path: fallbackPath,
         data: base64Data,

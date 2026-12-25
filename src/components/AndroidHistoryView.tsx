@@ -36,9 +36,14 @@ export default function AndroidHistoryView({ onOpenTool, onGoToTools }: AndroidH
     useAppContext();
   const [statusById, setStatusById] = useState<Record<string, string>>({});
 
-  const handleSaveAgain = async (id: string, filename: string, blob: Blob) => {
+  const handleSaveAgain = async (
+    id: string,
+    filename: string,
+    blob: Blob,
+    category: 'pdf' | 'image' | 'audio'
+  ) => {
     hapticTap();
-    const res = await saveFile(blob, filename, blob.type || undefined);
+    const res = await saveFile(blob, filename, blob.type || undefined, category);
     if (res.ok) {
       setStatusById((prev) => ({
         ...prev,
@@ -89,7 +94,7 @@ export default function AndroidHistoryView({ onOpenTool, onGoToTools }: AndroidH
         <div className="min-w-0 text-xs">
           <div className="font-bold text-slate-900 dark:text-white">Where saved files go</div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            Files → Documents → PocketForge
+            Documents → PocketForge → PDF · Image · Audio
           </div>
         </div>
       </div>
@@ -183,7 +188,9 @@ export default function AndroidHistoryView({ onOpenTool, onGoToTools }: AndroidH
                     <div className="grid grid-cols-2 gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => void handleSaveAgain(item.id, item.filename, cachedBlob)}
+                        onClick={() =>
+                          void handleSaveAgain(item.id, item.filename, cachedBlob, item.category)
+                        }
                         className="min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5 text-[#F43F5E]" />

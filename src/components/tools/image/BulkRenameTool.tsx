@@ -113,6 +113,7 @@ export default function BulkRenameTool() {
         filename: saveRes.filename || filename,
         savedPath: saveRes.savedPath,
         note: `Packed ${items.length} renamed image(s).`,
+        folderCategory: 'image',
       });
     } finally {
       setIsExporting(false);
