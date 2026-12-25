@@ -24,6 +24,7 @@ import { renderPdfPagesToImages } from '../../../utils/pdf/pdfEngine';
 import { formatBytes } from '../../../utils/image/imageUtils';
 import { sanitiseFilename, saveFile, shareFile } from '../../../utils/nativeSave';
 import { useAppContext } from '../../../context/AppContext';
+import { TargetSizeControl } from '../common/TargetSizeControl';
 
 interface QueuedImage {
   id: string;
@@ -655,31 +656,22 @@ export default function ImageToPdfTool() {
               </div>
             </div>
 
-            {/* Target Max Size Cap */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase px-1">
-                Target Max Size (Optional)
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {MAX_SIZE_OPTIONS.map((opt) => (
-                  <button
-                    key={String(opt.value)}
-                    type="button"
-                    onClick={() => {
-                      hapticTap();
-                      setTargetMaxKb(opt.value);
-                    }}
-                    className={`px-3 py-2 rounded-xl text-[11px] font-bold cursor-pointer transition-colors ${
-                      targetMaxKb === opt.value
-                        ? 'bg-[#0B0D12] text-white dark:bg-[#F43F5E]'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            {/* Target Max Size Cap (Presets + Manual Slider + KB/MB Input) */}
+            <TargetSizeControl
+              label="Target Max Size (Optional)"
+              valueKb={targetMaxKb}
+              onChangeKb={(next) => {
+                hapticTap();
+                setTargetMaxKb(next);
+              }}
+              presets={MAX_SIZE_OPTIONS}
+              minKb={20}
+              maxKb={Math.max(
+                2048,
+                Math.ceil(items.reduce((sum, item) => sum + item.file.size, 0) / 1024)
+              )}
+              allowUnlimited
+            />
 
             {errorMessage && (
               <div className="flex items-start gap-2 text-xs text-rose-600 dark:text-rose-400 font-bold bg-rose-50 dark:bg-rose-500/10 p-3 rounded-2xl">

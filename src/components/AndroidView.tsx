@@ -101,6 +101,7 @@ export default function AndroidView() {
     activeTab: 'home' as ActiveTab,
   });
   navStateRef.current = { isQuickSheetOpen, activeToolId, activeTab };
+  const lastBackPressRef = useRef<number>(0);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -116,18 +117,28 @@ export default function AndroidView() {
       }
       if (state.activeToolId) {
         hapticTap();
+        lastBackPressRef.current = 0;
         setActiveToolId(null);
+        setActiveTab('home');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
       if (state.activeTab !== 'home') {
         hapticTap();
+        lastBackPressRef.current = 0;
         setActiveTab('home');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      // Stay inside the app on Home screen; user exits by swiping up to phone Home
-      showToast('Already on Home — swipe up to close app');
+      // On app Home screen: press/swipe back twice within 2 seconds to exit
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        lastBackPressRef.current = 0;
+        void CapacitorApp.exitApp();
+      } else {
+        lastBackPressRef.current = now;
+        showToast('Press back again to exit');
+      }
     }).then((handle) => {
       if (cancelled) {
         void handle.remove();
