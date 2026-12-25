@@ -50,6 +50,7 @@ interface AppContextValue {
   recordExport: (params: ExportParams) => void;
   saveAndRecordExport: (params: ExportParams) => Promise<SaveFileResult>;
   getRecentBlob: (historyId: string) => Blob | null;
+  showToast: (text: string) => void;
   toast: ToastMessage | null;
 }
 
@@ -285,6 +286,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         recordExport,
         saveAndRecordExport,
         getRecentBlob,
+        showToast,
         toast,
       }}
     >

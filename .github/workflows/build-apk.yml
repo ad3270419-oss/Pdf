@@ -97,6 +97,12 @@ jobs:
                 "<application\n        android:requestLegacyExternalStorage=\"true\"\n"
               );
             }
+            if (!manifest.includes("enableOnBackInvokedCallback")) {
+              manifest = manifest.replace(
+                "<application\n",
+                "<application\n        android:enableOnBackInvokedCallback=\"false\"\n"
+              );
+            }
             if (!manifest.includes("WRITE_EXTERNAL_STORAGE")) {
               manifest = manifest.replace(
                 "</manifest>",

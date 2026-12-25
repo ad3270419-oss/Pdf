@@ -134,63 +134,92 @@ export async function compressImageToTargetKb(
   img: HTMLImageElement,
   targetKb: number,
   outputFormat: 'image/jpeg' | 'image/webp' = 'image/jpeg'
-): Promise<{ blob: Blob; qualityUsed: number; width: number; height: number; iterations: number }> {
+): Promise<{
+  blob: Blob;
+  qualityUsed: number;
+  width: number;
+  height: number;
+  iterations: number;
+  reachedTarget: boolean;
+}> {
   const targetBytes = Math.max(4 * 1024, targetKb * 1024);
-  let scale = 1.0;
+  const rawW = img.naturalWidth || img.width;
+  const rawH = img.naturalHeight || img.height;
+  // Cap initial working side so huge phone photos don't exhaust mobile WebView memory
+  const initialLongest = Math.max(rawW, rawH);
+  const initialCap = initialLongest > 2600 ? 2600 / initialLongest : 1.0;
+
+  let scale = initialCap;
   let bestBlob: Blob | null = null;
-  let bestQuality = 0.85;
-  let finalWidth = img.naturalWidth || img.width;
-  let finalHeight = img.naturalHeight || img.height;
+  let bestQuality = 8;
+  let finalWidth = rawW;
+  let finalHeight = rawH;
   let iterations = 0;
 
-  while (scale >= 0.2) {
-    const w = Math.max(64, Math.round((img.naturalWidth || img.width) * scale));
-    const h = Math.max(64, Math.round((img.naturalHeight || img.height) * scale));
+  for (let pass = 0; pass < 9; pass++) {
+    const w = Math.max(64, Math.round(rawW * scale));
+    const h = Math.max(64, Math.round(rawH * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Unable to process this image on device.');
+    }
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
 
-    // Binary search quality between 0.08 and 0.96
-    let low = 0.08;
-    let high = 0.96;
-    let candidateBlob: Blob | null = null;
-    let candidateQ = low;
-
-    for (let step = 0; step < 7; step++) {
-      iterations++;
-      const mid = Number(((low + high) / 2).toFixed(3));
-      const blob = await canvasToBlobWithFormat(canvas, outputFormat, mid);
-      if (blob.size <= targetBytes) {
-        candidateBlob = blob;
-        candidateQ = mid;
-        low = mid; // try higher quality that still fits
-      } else {
-        high = mid; // reduce quality
-      }
+    // Quick check at minimum quality first: if even q=0.08 is too big, skip the 7-step binary search
+    iterations++;
+    const minBlob = await canvasToBlobWithFormat(canvas, outputFormat, 0.08);
+    if (!bestBlob || minBlob.size < bestBlob.size) {
+      bestBlob = minBlob;
+      bestQuality = 8;
+      finalWidth = w;
+      finalHeight = h;
     }
 
-    if (candidateBlob) {
+    if (minBlob.size <= targetBytes) {
+      // Binary search for the highest quality that still fits under targetBytes
+      let low = 0.08;
+      let high = 0.95;
+      let candidateBlob: Blob = minBlob;
+      let candidateQ = 0.08;
+
+      for (let step = 0; step < 6; step++) {
+        iterations++;
+        const mid = Number(((low + high) / 2).toFixed(3));
+        const blob = await canvasToBlobWithFormat(canvas, outputFormat, mid);
+        if (blob.size <= targetBytes) {
+          candidateBlob = blob;
+          candidateQ = mid;
+          low = mid;
+        } else {
+          high = mid;
+        }
+      }
+
+      canvas.width = 0;
+      canvas.height = 0;
       return {
         blob: candidateBlob,
         qualityUsed: Math.round(candidateQ * 100),
         width: w,
         height: h,
         iterations,
+        reachedTarget: true,
       };
     }
 
-    // Store lowest-quality attempt in case we hit minimum scale
-    bestBlob = await canvasToBlobWithFormat(canvas, outputFormat, 0.08);
-    bestQuality = 8;
-    finalWidth = w;
-    finalHeight = h;
+    canvas.width = 0;
+    canvas.height = 0;
 
-    scale *= 0.78;
+    if (w <= 80 && h <= 80) {
+      break;
+    }
+    scale *= 0.72;
   }
 
   return {
@@ -199,6 +228,7 @@ export async function compressImageToTargetKb(
     width: finalWidth,
     height: finalHeight,
     iterations,
+    reachedTarget: Boolean(bestBlob && bestBlob.size <= targetBytes),
   };
 }
 

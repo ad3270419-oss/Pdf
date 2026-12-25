@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   Home,
   LayoutGrid,
@@ -91,7 +93,56 @@ export default function AndroidView() {
   const [activeToolId, setActiveToolId] = useState<ToolId | null>(null);
   const [isQuickSheetOpen, setIsQuickSheetOpen] = useState<boolean>(false);
 
-  const { isDarkEffective, toggleQuickTheme, hapticTap, toast } = useAppContext();
+  const { isDarkEffective, toggleQuickTheme, hapticTap, showToast, toast } = useAppContext();
+
+  const navStateRef = useRef({
+    isQuickSheetOpen: false,
+    activeToolId: null as ToolId | null,
+    activeTab: 'home' as ActiveTab,
+  });
+  navStateRef.current = { isQuickSheetOpen, activeToolId, activeTab };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    void CapacitorApp.addListener('backButton', () => {
+      const state = navStateRef.current;
+      if (state.isQuickSheetOpen) {
+        hapticTap();
+        setIsQuickSheetOpen(false);
+        return;
+      }
+      if (state.activeToolId) {
+        hapticTap();
+        setActiveToolId(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (state.activeTab !== 'home') {
+        hapticTap();
+        setActiveTab('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      // Stay inside the app on Home screen; user exits by swiping up to phone Home
+      showToast('Already on Home — swipe up to close app');
+    }).then((handle) => {
+      if (cancelled) {
+        void handle.remove();
+      } else {
+        listenerHandle = handle;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (listenerHandle) {
+        void listenerHandle.remove();
+      }
+    };
+  }, [hapticTap, showToast]);
 
   const activeTool = activeToolId
     ? TOOLS_CATALOG.find((t) => t.id === activeToolId) || null
