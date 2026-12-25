@@ -60,8 +60,8 @@ export default function AndroidSettingsView() {
       {/* Dark Brand Identity Card (Matches Screenshot 1) */}
       <div className="bg-[#0B0D12] dark:bg-[#141720] rounded-[28px] p-5 flex items-center justify-between gap-3 shadow-sm border border-slate-800/60">
         <div className="flex items-center gap-4 min-w-0">
-          <div className="w-12 h-12 rounded-2xl bg-white flex items-center justify-center shrink-0">
-            <PaperKnifeLogo className="w-6 h-6" />
+          <div className="w-12 h-12 rounded-2xl overflow-hidden bg-[#0C0D12] border border-white/10 shadow-sm flex items-center justify-center shrink-0">
+            <PaperKnifeLogo className="w-12 h-12 rounded-none" />
           </div>
           <div className="min-w-0">
             <div className="text-base font-extrabold text-white tracking-tight">PocketForge</div>

@@ -40,6 +40,19 @@ jobs:
       - name: Sync web assets to Android
         run: npx cap sync android
 
+      - name: Apply PocketForge app icon and splash screen
+        run: |
+          cp -r assets/android-res/mipmap-* android/app/src/main/res/
+          cp -r assets/android-res/values/* android/app/src/main/res/values/
+          cp assets/android-res/drawable/splash.png android/app/src/main/res/drawable/splash.png
+          for d in android/app/src/main/res/drawable-port-*; do
+            [ -d "$d" ] && cp assets/android-res/drawable/splash.png "$d/splash.png"
+          done
+          for d in android/app/src/main/res/drawable-land-*; do
+            [ -d "$d" ] && cp assets/android-res/drawable/splash_land.png "$d/splash.png"
+          done
+          echo "Applied PocketForge launcher icons and splash screens."
+
       - name: Decode permanent Android signing key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
