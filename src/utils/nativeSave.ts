@@ -201,8 +201,8 @@ export async function saveFile(
         filename: uniqueName,
       };
     } catch {
-      // Fallback to private app Data folder so saving never silently fails
-      const fallbackPath = `${APP_EXPORT_FOLDER}/${Date.now()}-${safeName}`;
+      // Fallback to private app Data folder using a unique subfolder so the filename stays clean
+      const fallbackPath = `${APP_EXPORT_FOLDER}/${Date.now()}/${safeName}`;
       await Filesystem.writeFile({
         path: fallbackPath,
         data: base64Data,
@@ -250,8 +250,9 @@ export async function shareFile(
     return { ok: true, method: 'web-download', filename: safeName };
   }
 
-  const uniquePrefix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const cachePath = `share/${uniquePrefix}-${safeName}`;
+  // Keep unique ID in the parent folder so Android Share Sheet shows the exact clean filename
+  const shareDir = `share/${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const cachePath = `${shareDir}/${safeName}`;
   let fileWritten = false;
 
   try {
@@ -291,6 +292,10 @@ export async function shareFile(
       try {
         await Filesystem.deleteFile({
           path: cachePath,
+          directory: Directory.Cache,
+        });
+        await Filesystem.rmdir({
+          path: shareDir,
           directory: Directory.Cache,
         });
       } catch {
