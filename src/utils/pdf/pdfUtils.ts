@@ -317,7 +317,8 @@ const MAX_DIRECT_JPEG_BYTES = 6 * 1024 * 1024;
 export interface BuildImagesStats {
   readMs: number;
   decodeMs: number;
-  encodeMs: number;
+  drawMs: number;
+  toBlobMs: number;
   pdfMs: number;
   passes: number;
   directCount: number;
@@ -325,8 +326,8 @@ export interface BuildImagesStats {
 }
 
 type EncodedPageImage =
-  | { kind: 'jpg'; bytes: ArrayBuffer }
-  | { kind: 'png'; bytes: ArrayBuffer };
+  | { kind: 'jpg'; bytes: ArrayBuffer; orientation: number }
+  | { kind: 'png'; bytes: ArrayBuffer; orientation: number };
 
 function hasMagicBytes(bytes: Uint8Array, signature: number[]): boolean {
   if (bytes.byteLength < signature.length) return false;
@@ -432,32 +433,42 @@ function loadImageFromSrc(src: string, filename: string): Promise<HTMLImageEleme
   });
 }
 
+const DIRECT_EMBED_ORIENTATIONS = new Set([1, 3, 6, 8]);
+
 async function drawSourceToJpgBytes(
   source: CanvasImageSource,
   rawW: number,
   rawH: number,
   maxSide: number,
   jpegQuality: number,
-  stats: BuildImagesStats
+  stats: BuildImagesStats,
+  isOpaque = false
 ): Promise<ArrayBuffer> {
   const longest = Math.max(rawW, rawH);
   const scale = longest > maxSide ? maxSide / longest : 1;
   const canvasW = Math.max(1, Math.round(rawW * scale));
   const canvasH = Math.max(1, Math.round(rawH * scale));
 
-  const tEnc0 = performance.now();
+  const tDraw0 = performance.now();
   const canvas = document.createElement('canvas');
   canvas.width = canvasW;
   canvas.height = canvasH;
   try {
-    const ctx = canvas.getContext('2d');
+    // alpha:false + willReadFrequently:true avoids Adreno/Mali GPU-to-CPU readback stalls on canvas.toBlob
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
     if (!ctx) throw new Error('Could not initialize canvas for image conversion.');
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'medium';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvasW, canvasH);
+    if (!isOpaque) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvasW, canvasH);
+    }
+    if (scale < 1) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'medium';
+    }
     ctx.drawImage(source, 0, 0, canvasW, canvasH);
+    stats.drawMs += performance.now() - tDraw0;
 
+    const tBlob0 = performance.now();
     const jpgBlob = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('Could not process image.'))),
@@ -466,7 +477,7 @@ async function drawSourceToJpgBytes(
       )
     );
     const out = await jpgBlob.arrayBuffer();
-    stats.encodeMs += performance.now() - tEnc0;
+    stats.toBlobMs += performance.now() - tBlob0;
     return out;
   } finally {
     canvas.width = 0;
@@ -493,16 +504,16 @@ async function encodeSingleSourceForPdf(
   if (looksLikeJpeg) {
     const tRead0 = performance.now();
     try {
-      // For direct embed fast path, read full buffer once; otherwise read only first 256KB header
+      // Fast path: in High mode with no size cap, embed EXIF 1/3/6/8 JPEGs directly (0ms decode, 0ms encode!)
       if (allowDirectJpeg && source.size <= MAX_DIRECT_JPEG_BYTES) {
         preloadedBuffer = await source.arrayBuffer();
         const bytes = new Uint8Array(preloadedBuffer);
         if (hasMagicBytes(bytes, [0xff, 0xd8, 0xff])) {
           jpegInfo = readJpegHeader(bytes);
-          if (jpegInfo.orientation === 1) {
+          if (DIRECT_EMBED_ORIENTATIONS.has(jpegInfo.orientation)) {
             stats.readMs += performance.now() - tRead0;
             stats.directCount++;
-            return { kind: 'jpg', bytes: preloadedBuffer };
+            return { kind: 'jpg', bytes: preloadedBuffer, orientation: jpegInfo.orientation };
           }
         }
       } else {
@@ -518,7 +529,7 @@ async function encodeSingleSourceForPdf(
     stats.readMs += performance.now() - tRead0;
   }
 
-  // 1. Prefer createImageBitmap with DCT resizeWidth/resizeHeight when orientation is upright (5-20x faster!)
+  // 1. Prefer createImageBitmap with DCT resize inside decoder for ALL standard orientations (1, 3, 6, 8)
   if (typeof createImageBitmap === 'function') {
     let bitmap: ImageBitmap | null = null;
     const tDec0 = performance.now();
@@ -529,22 +540,29 @@ async function encodeSingleSourceForPdf(
 
       const canFastResize =
         jpegInfo &&
-        jpegInfo.orientation === 1 &&
+        DIRECT_EMBED_ORIENTATIONS.has(jpegInfo.orientation) &&
         jpegInfo.width > 0 &&
         jpegInfo.height > 0 &&
         Math.max(jpegInfo.width, jpegInfo.height) > maxSide;
 
       if (canFastResize && jpegInfo) {
-        const scale = maxSide / Math.max(jpegInfo.width, jpegInfo.height);
-        const resizeWidth = Math.max(1, Math.round(jpegInfo.width * scale));
-        const resizeHeight = Math.max(1, Math.round(jpegInfo.height * scale));
+        const isRotated90 = jpegInfo.orientation === 6 || jpegInfo.orientation === 8;
+        const resizeOpts: ImageBitmapOptions = isRotated90
+          ? jpegInfo.width >= jpegInfo.height
+            ? { resizeHeight: maxSide, resizeQuality: 'medium', imageOrientation: 'from-image' }
+            : { resizeWidth: maxSide, resizeQuality: 'medium', imageOrientation: 'from-image' }
+          : (() => {
+              const scale = maxSide / Math.max(jpegInfo.width, jpegInfo.height);
+              return {
+                resizeWidth: Math.max(1, Math.round(jpegInfo.width * scale)),
+                resizeHeight: Math.max(1, Math.round(jpegInfo.height * scale)),
+                resizeQuality: 'medium',
+                imageOrientation: 'from-image',
+              };
+            })();
+
         try {
-          bitmap = await createImageBitmap(decodeBlob, {
-            resizeWidth,
-            resizeHeight,
-            resizeQuality: 'medium',
-            imageOrientation: 'from-image',
-          });
+          bitmap = await createImageBitmap(decodeBlob, resizeOpts);
         } catch {
           try {
             bitmap = await createImageBitmap(decodeBlob, { imageOrientation: 'from-image' });
@@ -567,9 +585,10 @@ async function encodeSingleSourceForPdf(
         bitmap.height,
         maxSide,
         jpegQuality,
-        stats
+        stats,
+        Boolean(jpegInfo)
       );
-      return { kind: 'jpg', bytes };
+      return { kind: 'jpg', bytes, orientation: 1 };
     } catch {
       stats.decodeMs += performance.now() - tDec0;
       stats.fallbackCount++;
@@ -597,9 +616,10 @@ async function encodeSingleSourceForPdf(
       img.naturalHeight || img.height,
       maxSide,
       jpegQuality,
-      stats
+      stats,
+      Boolean(jpegInfo)
     );
-    return { kind: 'jpg', bytes };
+    return { kind: 'jpg', bytes, orientation: 1 };
   } catch {
     stats.decodeMs += performance.now() - tFb1;
     stats.fallbackCount++;
@@ -621,9 +641,10 @@ async function encodeSingleSourceForPdf(
         img.naturalHeight || img.height,
         maxSide,
         jpegQuality,
-        stats
+        stats,
+        Boolean(jpegInfo)
       );
-      return { kind: 'jpg', bytes };
+      return { kind: 'jpg', bytes, orientation: 1 };
     } catch {
       stats.decodeMs += performance.now() - tFb2;
       stats.fallbackCount++;
@@ -634,14 +655,15 @@ async function encodeSingleSourceForPdf(
   // 4. Last-resort rescue: embed raw JPEG/PNG bytes directly if the browser decoder refused it
   try {
     const rawBuffer = preloadedBuffer ?? (await source.arrayBuffer());
-    const header = new Uint8Array(rawBuffer, 0, Math.min(8, rawBuffer.byteLength));
-    if (hasMagicBytes(header, [0xff, 0xd8, 0xff])) {
+    const bytes = new Uint8Array(rawBuffer);
+    if (hasMagicBytes(bytes, [0xff, 0xd8, 0xff])) {
+      const info = readJpegHeader(bytes);
       stats.directCount++;
-      return { kind: 'jpg', bytes: rawBuffer };
+      return { kind: 'jpg', bytes: rawBuffer, orientation: info.orientation };
     }
-    if (hasMagicBytes(header, [0x89, 0x50, 0x4e, 0x47])) {
+    if (hasMagicBytes(bytes, [0x89, 0x50, 0x4e, 0x47])) {
       stats.directCount++;
-      return { kind: 'png', bytes: rawBuffer };
+      return { kind: 'png', bytes: rawBuffer, orientation: 1 };
     }
   } catch {
     // Fall through to clear user error
@@ -650,6 +672,52 @@ async function encodeSingleSourceForPdf(
   throw new Error(
     `Could not read "${name}". It may be damaged, unsupported (like HEIC), or moved from storage. Try removing it or picking it again.`
   );
+}
+
+function drawEmbeddedWithOrientation(
+  page: ReturnType<PDFDocument['addPage']>,
+  embedded: Awaited<ReturnType<PDFDocument['embedJpg']>>,
+  orientation: number,
+  ox: number,
+  oy: number,
+  displayW: number,
+  displayH: number
+) {
+  if (orientation === 6) {
+    // Rotate 90° CW (-90° CCW in PDF coords): raw image width maps vertically, height maps horizontally
+    page.drawImage(embedded, {
+      x: ox,
+      y: oy + displayH,
+      width: displayH,
+      height: displayW,
+      rotate: degrees(-90),
+    });
+  } else if (orientation === 8) {
+    // Rotate 90° CCW (+90° CCW in PDF coords)
+    page.drawImage(embedded, {
+      x: ox + displayW,
+      y: oy,
+      width: displayH,
+      height: displayW,
+      rotate: degrees(90),
+    });
+  } else if (orientation === 3) {
+    // Rotate 180°
+    page.drawImage(embedded, {
+      x: ox + displayW,
+      y: oy + displayH,
+      width: displayW,
+      height: displayH,
+      rotate: degrees(180),
+    });
+  } else {
+    page.drawImage(embedded, {
+      x: ox,
+      y: oy,
+      width: displayW,
+      height: displayH,
+    });
+  }
 }
 
 async function assemblePdfFromEncoded(
@@ -675,32 +743,34 @@ async function assemblePdfFromEncoded(
       );
     }
 
+    const rotated90 = encoded.orientation === 6 || encoded.orientation === 8;
+    const dispW = rotated90 ? embedded.height : embedded.width;
+    const dispH = rotated90 ? embedded.width : embedded.height;
+
     if (pageSize === 'fit') {
-      const page = pdfDoc.addPage([embedded.width, embedded.height]);
-      page.drawImage(embedded, {
-        x: 0,
-        y: 0,
-        width: embedded.width,
-        height: embedded.height,
-      });
+      const page = pdfDoc.addPage([dispW, dispH]);
+      drawEmbeddedWithOrientation(page, embedded, encoded.orientation, 0, 0, dispW, dispH);
     } else {
       const [baseW, baseH] = PAGE_DIMENSIONS[pageSize];
-      const isLandscape = embedded.width > embedded.height;
+      const isLandscape = dispW > dispH;
       const pageW = isLandscape ? baseH : baseW;
       const pageH = isLandscape ? baseW : baseH;
       const margin = 24;
       const availW = pageW - margin * 2;
       const availH = pageH - margin * 2;
-      const fitScale = Math.min(availW / embedded.width, availH / embedded.height);
-      const drawW = embedded.width * fitScale;
-      const drawH = embedded.height * fitScale;
+      const fitScale = Math.min(availW / dispW, availH / dispH);
+      const drawW = dispW * fitScale;
+      const drawH = dispH * fitScale;
       const page = pdfDoc.addPage([pageW, pageH]);
-      page.drawImage(embedded, {
-        x: (pageW - drawW) / 2,
-        y: (pageH - drawH) / 2,
-        width: drawW,
-        height: drawH,
-      });
+      drawEmbeddedWithOrientation(
+        page,
+        embedded,
+        encoded.orientation,
+        (pageW - drawW) / 2,
+        (pageH - drawH) / 2,
+        drawW,
+        drawH
+      );
     }
   }
 
@@ -722,7 +792,8 @@ export async function buildImagesToPdf(
   const stats: BuildImagesStats = {
     readMs: 0,
     decodeMs: 0,
-    encodeMs: 0,
+    drawMs: 0,
+    toBlobMs: 0,
     pdfMs: 0,
     passes: 1,
     directCount: 0,

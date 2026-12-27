@@ -330,9 +330,10 @@ export default function ImageToPdfTool() {
                   : 'Saved to your device Downloads'}
               </div>
               <div className="text-[10px] font-mono text-slate-400 mt-1 tabular-nums">
-                Read {(finishedPdf.stats.readMs / 1000).toFixed(1)}s · Decode{' '}
-                {(finishedPdf.stats.decodeMs / 1000).toFixed(1)}s · Encode{' '}
-                {(finishedPdf.stats.encodeMs / 1000).toFixed(1)}s · PDF{' '}
+                Read {(finishedPdf.stats.readMs / 1000).toFixed(1)}s · Dec{' '}
+                {(finishedPdf.stats.decodeMs / 1000).toFixed(1)}s · Draw{' '}
+                {(finishedPdf.stats.drawMs / 1000).toFixed(1)}s · Blob{' '}
+                {(finishedPdf.stats.toBlobMs / 1000).toFixed(1)}s · PDF{' '}
                 {(finishedPdf.stats.pdfMs / 1000).toFixed(1)}s · Save{' '}
                 {(finishedPdf.saveMs / 1000).toFixed(1)}s · {finishedPdf.stats.passes}p
                 {finishedPdf.stats.directCount > 0 ? ` · D${finishedPdf.stats.directCount}` : ''}
