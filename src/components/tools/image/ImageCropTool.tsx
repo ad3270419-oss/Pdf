@@ -6,6 +6,10 @@ import {
   canvasToBlobWithFormat,
   formatBytes,
 } from '../../../utils/image/imageUtils';
+import {
+  isNativeAndroidImageAvailable,
+  processImageNative,
+} from '../../../utils/image/nativeImage';
 import { useAppContext } from '../../../context/AppContext';
 import {
   OutputFileNameInput,
@@ -118,7 +122,32 @@ export default function ImageCropTool() {
     if (!sourceInfo) return;
     let cancelled = false;
     setSavedExport(null);
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      if (isNativeAndroidImageAvailable()) {
+        try {
+          const nativeRes = await processImageNative(sourceInfo.file, {
+            format: 'jpeg',
+            quality,
+            hasCrop: true,
+            cropX: cropX / 100,
+            cropY: cropY / 100,
+            cropW: cropW / 100,
+            cropH: cropH / 100,
+          });
+          if (cancelled) return;
+          setCroppedBlob(nativeRes.blob);
+          const url = URL.createObjectURL(nativeRes.blob);
+          setPreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return url;
+          });
+          return;
+        } catch {
+          // Fall through cleanly to WebView cropper
+        }
+      }
+
+      if (cancelled) return;
       const sx = Math.round((cropX / 100) * sourceInfo.width);
       const sy = Math.round((cropY / 100) * sourceInfo.height);
       const sw = Math.max(16, Math.min(sourceInfo.width - sx, Math.round((cropW / 100) * sourceInfo.width)));

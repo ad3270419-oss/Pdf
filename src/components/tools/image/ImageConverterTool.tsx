@@ -7,6 +7,10 @@ import {
   canvasToBlobWithFormat,
   formatBytes,
 } from '../../../utils/image/imageUtils';
+import {
+  isNativeAndroidImageAvailable,
+  processImageNative,
+} from '../../../utils/image/nativeImage';
 import { useAppContext } from '../../../context/AppContext';
 import {
   OutputFileNameInput,
@@ -86,7 +90,34 @@ export default function ImageConverterTool() {
     if (!sourceInfo) return;
     let cancelled = false;
     setSavedExport(null);
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      if (isNativeAndroidImageAvailable() && targetFormat !== 'image/bmp') {
+        try {
+          const nativeFmt =
+            targetFormat === 'image/png'
+              ? 'png'
+              : targetFormat === 'image/webp'
+                ? 'webp'
+                : 'jpeg';
+          const nativeRes = await processImageNative(sourceInfo.file, {
+            format: nativeFmt,
+            quality,
+            maxSide: 0,
+          });
+          if (cancelled) return;
+          setConvertedBlob(nativeRes.blob);
+          const nextUrl = URL.createObjectURL(nativeRes.blob);
+          setPreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return nextUrl;
+          });
+          return;
+        } catch {
+          // Fall through cleanly to WebView converter
+        }
+      }
+
+      if (cancelled) return;
       const canvas = document.createElement('canvas');
       canvas.width = sourceInfo.width;
       canvas.height = sourceInfo.height;

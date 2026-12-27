@@ -2,6 +2,11 @@
  * Client-side HTML5 Canvas image utilities for PocketForge Image Suite
  * Supports JPG, PNG, WEBP, and BMP (custom 24-bit/32-bit uncompressed DIB BMP encoder)
  */
+import {
+  blobToBase64Raw,
+  compressBase64ToJpegNative,
+  isNativeAndroidImageAvailable,
+} from './nativeImage';
 
 export type ImageOutputFormat = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/bmp';
 
@@ -319,6 +324,154 @@ export async function compressImageToTargetKb(
     iterations,
     reachedTarget: Boolean(bestBlob && bestBlob.size <= targetBytes),
   };
+}
+
+/**
+ * Fast target-KB JPEG compression: uses NativeImagePlugin on Android (10-30x faster than WebView canvas.toBlob)
+ * and falls back cleanly to compressImageToTargetKb on web or unsupported images.
+ */
+export async function compressImageFileToTargetKb(
+  file: File,
+  img: HTMLImageElement,
+  targetKb: number,
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (info: { step: number; maxSteps: number; etaSeconds: number | null }) => void;
+  }
+): Promise<{
+  blob: Blob;
+  qualityUsed: number;
+  width: number;
+  height: number;
+  iterations: number;
+  reachedTarget: boolean;
+}> {
+  const checkAbort = () => {
+    if (options?.signal?.aborted) {
+      throw new CompressionCancelledError();
+    }
+  };
+
+  if (isNativeAndroidImageAvailable()) {
+    try {
+      checkAbort();
+      const targetBytes = Math.max(4 * 1024, targetKb * 1024);
+      // Read base64 once and reuse the compact working image across binary search steps
+      const workingBase64 = await blobToBase64Raw(file);
+      checkAbort();
+
+      const maxSides = [2048, 1600, 1280, 1024, 780, 580, 420, 280, 180];
+      let bestBlob: Blob | null = null;
+      let bestQuality = 12;
+      let finalW = img.naturalWidth || img.width;
+      let finalH = img.naturalHeight || img.height;
+      let iterations = 0;
+      const startedAt = Date.now();
+
+      // Create one crisp 2048px native base copy so retries never re-decode the giant 50MP camera file
+      const seed = await compressBase64ToJpegNative(workingBase64, 2048, 95);
+      checkAbort();
+      const seedB64 = seed.base64;
+
+      if (seed.byteLength <= targetBytes) {
+        return {
+          blob: seed.blob,
+          qualityUsed: 95,
+          width: seed.width,
+          height: seed.height,
+          iterations: 1,
+          reachedTarget: true,
+        };
+      }
+
+      for (let pass = 0; pass < maxSides.length; pass++) {
+        checkAbort();
+        const maxSide = maxSides[pass];
+        if (pass > 0) {
+          const avgMs = (Date.now() - startedAt) / pass;
+          options?.onProgress?.({
+            step: pass + 1,
+            maxSteps: maxSides.length,
+            etaSeconds: Math.max(1, Math.ceil((avgMs * (maxSides.length - pass)) / 1000)),
+          });
+        } else {
+          options?.onProgress?.({ step: 1, maxSteps: maxSides.length, etaSeconds: null });
+        }
+
+        iterations++;
+        const minRes = await compressBase64ToJpegNative(seedB64, maxSide, 12);
+        checkAbort();
+        if (!bestBlob || minRes.byteLength < bestBlob.size) {
+          bestBlob = minRes.blob;
+          bestQuality = 12;
+          finalW = minRes.width;
+          finalH = minRes.height;
+        }
+
+        if (minRes.byteLength <= targetBytes) {
+          let low = 12;
+          let high = 95;
+          let candidate = minRes;
+          let candidateQ = 12;
+          const searchStart = Date.now();
+
+          for (let step = 0; step < 5; step++) {
+            checkAbort();
+            if (step > 0) {
+              const avgSearchMs = (Date.now() - searchStart) / step;
+              options?.onProgress?.({
+                step: step + 1,
+                maxSteps: 5,
+                etaSeconds: Math.max(1, Math.ceil((avgSearchMs * (5 - step)) / 1000)),
+              });
+            }
+            iterations++;
+            const mid = Math.round((low + high) / 2);
+            const probe = await compressBase64ToJpegNative(seedB64, maxSide, mid);
+            checkAbort();
+            if (probe.byteLength <= targetBytes) {
+              candidate = probe;
+              candidateQ = mid;
+              low = mid + 1;
+            } else {
+              high = mid - 1;
+            }
+            if (low > high) break;
+          }
+
+          return {
+            blob: candidate.blob,
+            qualityUsed: candidateQ,
+            width: candidate.width,
+            height: candidate.height,
+            iterations,
+            reachedTarget: true,
+          };
+        }
+
+        if (minRes.width <= 180 && minRes.height <= 180) {
+          break;
+        }
+      }
+
+      checkAbort();
+      return {
+        blob: bestBlob || seed.blob,
+        qualityUsed: bestQuality,
+        width: finalW,
+        height: finalH,
+        iterations,
+        reachedTarget: Boolean(bestBlob && bestBlob.size <= targetBytes),
+      };
+    } catch (err) {
+      if (err instanceof CompressionCancelledError) {
+        throw err;
+      }
+      // Fall through cleanly to WebView compressor if native plugin fails
+    }
+  }
+
+  return await compressImageToTargetKb(img, targetKb, 'image/jpeg', options);
 }
 
 export interface DocScanOptions {

@@ -4,7 +4,7 @@ import {
   CompressionCancelledError,
   LoadedImageInfo,
   loadImageFile,
-  compressImageToTargetKb,
+  compressImageFileToTargetKb,
   formatBytes,
   formatEta,
 } from '../../../utils/image/imageUtils';
@@ -130,7 +130,7 @@ export default function ImageCompressorTool() {
 
     // Debounce slider drags / typing so rapid changes don't pile up heavy work on mobile
     const timer = setTimeout(() => {
-      compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg', {
+      compressImageFileToTargetKb(sourceInfo.file, sourceInfo.img, targetKb, {
         signal: controller.signal,
         onProgress: ({ etaSeconds }) => {
           if (!controller.signal.aborted) {
@@ -196,12 +196,17 @@ export default function ImageCompressorTool() {
         setIsCompressing(true);
         setEtaLabel('');
 
-        const fresh = await compressImageToTargetKb(sourceInfo.img, targetKb, 'image/jpeg', {
-          signal: controller.signal,
-          onProgress: ({ etaSeconds }) => {
-            if (!controller.signal.aborted) setEtaLabel(formatEta(etaSeconds));
-          },
-        });
+        const fresh = await compressImageFileToTargetKb(
+          sourceInfo.file,
+          sourceInfo.img,
+          targetKb,
+          {
+            signal: controller.signal,
+            onProgress: ({ etaSeconds }) => {
+              if (!controller.signal.aborted) setEtaLabel(formatEta(etaSeconds));
+            },
+          }
+        );
         if (controller.signal.aborted) return;
 
         const previewUrl = URL.createObjectURL(fresh.blob);

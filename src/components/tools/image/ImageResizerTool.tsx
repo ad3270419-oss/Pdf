@@ -7,6 +7,10 @@ import {
   canvasToBlobWithFormat,
   formatBytes,
 } from '../../../utils/image/imageUtils';
+import {
+  isNativeAndroidImageAvailable,
+  processImageNative,
+} from '../../../utils/image/nativeImage';
 import { useAppContext } from '../../../context/AppContext';
 import {
   OutputFileNameInput,
@@ -113,12 +117,40 @@ export default function ImageResizerTool() {
     if (!sourceInfo) return;
     let cancelled = false;
     setSavedExport(null);
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       const outW =
         mode === 'percent' ? Math.max(16, Math.round((sourceInfo.width * percent) / 100)) : Math.max(16, width);
       const outH =
         mode === 'percent' ? Math.max(16, Math.round((sourceInfo.height * percent) / 100)) : Math.max(16, height);
 
+      if (isNativeAndroidImageAvailable() && outputFormat !== 'image/bmp') {
+        try {
+          const nativeFmt =
+            outputFormat === 'image/png'
+              ? 'png'
+              : outputFormat === 'image/webp'
+                ? 'webp'
+                : 'jpeg';
+          const nativeRes = await processImageNative(sourceInfo.file, {
+            format: nativeFmt,
+            targetWidth: outW,
+            targetHeight: outH,
+            quality,
+          });
+          if (cancelled) return;
+          setResizedBlob(nativeRes.blob);
+          const url = URL.createObjectURL(nativeRes.blob);
+          setPreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return url;
+          });
+          return;
+        } catch {
+          // Fall through cleanly to WebView resizer
+        }
+      }
+
+      if (cancelled) return;
       const canvas = document.createElement('canvas');
       canvas.width = outW;
       canvas.height = outH;

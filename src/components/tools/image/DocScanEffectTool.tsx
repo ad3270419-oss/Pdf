@@ -8,6 +8,10 @@ import {
   formatBytes,
   DocScanOptions,
 } from '../../../utils/image/imageUtils';
+import {
+  isNativeAndroidImageAvailable,
+  scanDocumentNative,
+} from '../../../utils/image/nativeImage';
 import { useAppContext } from '../../../context/AppContext';
 import {
   OutputFileNameInput,
@@ -87,7 +91,31 @@ export default function DocScanEffectTool() {
     if (!sourceInfo) return;
     let cancelled = false;
     setSavedExport(null);
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      if (isNativeAndroidImageAvailable()) {
+        try {
+          const nativeRes = await scanDocumentNative(sourceInfo.file, {
+            mode: options.mode,
+            contrast: options.contrast,
+            threshold: options.threshold,
+            brightness: options.brightness,
+            maxSide: 2048,
+            quality,
+          });
+          if (cancelled) return;
+          setScannedBlob(nativeRes.blob);
+          const url = URL.createObjectURL(nativeRes.blob);
+          setPreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return url;
+          });
+          return;
+        } catch {
+          // Fall through cleanly to WebView scanner
+        }
+      }
+
+      if (cancelled) return;
       try {
         const outCanvas = applyDocScannerEffect(sourceInfo.img, options);
         canvasToBlobWithFormat(outCanvas, 'image/jpeg', quality / 100)

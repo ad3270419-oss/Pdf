@@ -6,6 +6,10 @@ import {
   PasswordEncodingError,
   encryptPDF,
 } from '@pdfsmaller/pdf-encrypt';
+import {
+  encodeCanvasRgbaToJpegNative,
+  isNativeAndroidImageAvailable,
+} from '../image/nativeImage';
 
 let workerConfigured = false;
 
@@ -80,11 +84,18 @@ async function openPdfDocument(
   }
 }
 
-function canvasToBlob(
+async function canvasToBlob(
   canvas: HTMLCanvasElement,
   mimeType: 'image/png' | 'image/jpeg',
   quality = 0.9
 ): Promise<Blob> {
+  if (mimeType === 'image/jpeg' && isNativeAndroidImageAvailable()) {
+    try {
+      return await encodeCanvasRgbaToJpegNative(canvas, quality);
+    } catch {
+      // Fall through cleanly to WebView canvas.toBlob
+    }
+  }
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
