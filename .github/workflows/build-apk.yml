@@ -179,9 +179,25 @@ jobs:
             ].join("\n");
             fs.writeFileSync("android/app/src/main/res/values-night/styles.xml", nightStyleContent, "utf8");
 
-            // 4. Patch MainActivity.java for shortEdges display cutout blending and zero system-bar scrim
-            const mainActivityPath = "android/app/src/main/java/com/pocketforge/app/MainActivity.java";
+            // 4. Copy NativeImagePlugin.java and patch MainActivity.java for notch blending + native JPEG speed
+            const javaPkgDir = "android/app/src/main/java/com/pocketforge/app";
+            const nativePluginSrc = "assets/android-java/com/pocketforge/app/NativeImagePlugin.java";
+            const nativePluginDst = `${javaPkgDir}/NativeImagePlugin.java`;
+            let hasNativeImagePlugin = false;
+            if (fs.existsSync(nativePluginSrc)) {
+              fs.mkdirSync(javaPkgDir, { recursive: true });
+              fs.copyFileSync(nativePluginSrc, nativePluginDst);
+              hasNativeImagePlugin = true;
+              console.log("Copied NativeImagePlugin.java for fast native JPEG encoding.");
+            } else {
+              console.log("WARNING: NativeImagePlugin.java not found at " + nativePluginSrc);
+            }
+
+            const mainActivityPath = `${javaPkgDir}/MainActivity.java`;
             if (fs.existsSync(mainActivityPath)) {
+              const registerLine = hasNativeImagePlugin
+                ? `        registerPlugin(NativeImagePlugin.class);`
+                : `        // NativeImagePlugin unavailable`;
               const mainActivityContent = [
                 `package com.pocketforge.app;`,
                 ``,
@@ -195,6 +211,7 @@ jobs:
                 `public class MainActivity extends BridgeActivity {`,
                 `    @Override`,
                 `    protected void onCreate(Bundle savedInstanceState) {`,
+                registerLine,
                 `        super.onCreate(savedInstanceState);`,
                 `        Window window = getWindow();`,
                 `        WindowCompat.setDecorFitsSystemWindows(window, false);`,
@@ -212,7 +229,7 @@ jobs:
                 ``
               ].join("\n");
               fs.writeFileSync(mainActivityPath, mainActivityContent, "utf8");
-              console.log("Patched MainActivity.java for edge-to-edge notch blending.");
+              console.log("Patched MainActivity.java for edge-to-edge notch blending and NativeImagePlugin.");
             } else {
               console.log("WARNING: MainActivity.java not found at " + mainActivityPath);
             }

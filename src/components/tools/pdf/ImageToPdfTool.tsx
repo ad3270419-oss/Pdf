@@ -336,6 +336,7 @@ export default function ImageToPdfTool() {
                 {(finishedPdf.stats.toBlobMs / 1000).toFixed(1)}s · PDF{' '}
                 {(finishedPdf.stats.pdfMs / 1000).toFixed(1)}s · Save{' '}
                 {(finishedPdf.saveMs / 1000).toFixed(1)}s · {finishedPdf.stats.passes}p
+                {finishedPdf.stats.nativeCount > 0 ? ` · N${finishedPdf.stats.nativeCount}` : ''}
                 {finishedPdf.stats.directCount > 0 ? ` · D${finishedPdf.stats.directCount}` : ''}
                 {finishedPdf.stats.fallbackCount > 0 ? ` · F${finishedPdf.stats.fallbackCount}` : ''}
               </div>
