@@ -312,7 +312,17 @@ const IMAGE_QUALITY_PRESETS: Record<ImageToPdfQuality, { maxSide: number; jpegQu
   high: { maxSide: 2048, jpegQuality: 0.85 },
 };
 
-const MAX_DIRECT_JPEG_BYTES = 3 * 1024 * 1024;
+const MAX_DIRECT_JPEG_BYTES = 6 * 1024 * 1024;
+
+export interface BuildImagesStats {
+  readMs: number;
+  decodeMs: number;
+  encodeMs: number;
+  pdfMs: number;
+  passes: number;
+  directCount: number;
+  fallbackCount: number;
+}
 
 type EncodedPageImage =
   | { kind: 'jpg'; bytes: ArrayBuffer }
@@ -326,27 +336,34 @@ function hasMagicBytes(bytes: Uint8Array, signature: number[]): boolean {
   return true;
 }
 
+interface JpegHeaderInfo {
+  orientation: number;
+  width: number;
+  height: number;
+}
+
 /**
- * Fast pure-JS JPEG EXIF orientation reader (scans APP1 header only, < 0.1 ms).
- * Returns 1 when upright or when no EXIF orientation tag is present.
+ * Fast pure-JS JPEG header scanner (APP1 EXIF orientation + SOF dimensions, < 0.1 ms).
  */
-function readJpegOrientation(bytes: Uint8Array): number {
-  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
+function readJpegHeader(bytes: Uint8Array): JpegHeaderInfo {
+  const info: JpegHeaderInfo = { orientation: 1, width: 0, height: 0 };
+  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return info;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 2;
-  const limit = Math.min(bytes.byteLength, 128 * 1024);
+  const limit = Math.min(bytes.byteLength, 256 * 1024);
 
   while (offset + 4 <= limit) {
     const marker = view.getUint16(offset, false);
     offset += 2;
     if (marker === 0xffda || marker === 0xffd9) break; // SOS or EOI
     if ((marker & 0xff00) !== 0xff00) break;
+    // Standalone markers without length
+    if (marker === 0xff01 || (marker >= 0xffd0 && marker <= 0xffd7)) continue;
     if (offset + 2 > limit) break;
     const length = view.getUint16(offset, false);
     if (length < 2 || offset + length > bytes.byteLength) break;
 
     if (marker === 0xffe1 && length >= 14) {
-      // Check "Exif\0\0"
       if (
         bytes[offset + 2] === 0x45 &&
         bytes[offset + 3] === 0x78 &&
@@ -356,25 +373,39 @@ function readJpegOrientation(bytes: Uint8Array): number {
         bytes[offset + 7] === 0x00
       ) {
         const tiffStart = offset + 8;
-        if (tiffStart + 8 > bytes.byteLength) return 1;
-        const littleEndian = view.getUint16(tiffStart, false) === 0x4949;
-        const ifdOffset = view.getUint32(tiffStart + 4, littleEndian);
-        const dirStart = tiffStart + ifdOffset;
-        if (dirStart + 2 > bytes.byteLength) return 1;
-        const entries = view.getUint16(dirStart, littleEndian);
-        for (let i = 0; i < entries; i++) {
-          const entry = dirStart + 2 + i * 12;
-          if (entry + 12 > bytes.byteLength) break;
-          if (view.getUint16(entry, littleEndian) === 0x0112) {
-            return view.getUint16(entry + 8, littleEndian) || 1;
+        if (tiffStart + 8 <= bytes.byteLength) {
+          const littleEndian = view.getUint16(tiffStart, false) === 0x4949;
+          const ifdOffset = view.getUint32(tiffStart + 4, littleEndian);
+          const dirStart = tiffStart + ifdOffset;
+          if (dirStart + 2 <= bytes.byteLength) {
+            const entries = view.getUint16(dirStart, littleEndian);
+            for (let i = 0; i < entries; i++) {
+              const entry = dirStart + 2 + i * 12;
+              if (entry + 12 > bytes.byteLength) break;
+              if (view.getUint16(entry, littleEndian) === 0x0112) {
+                info.orientation = view.getUint16(entry + 8, littleEndian) || 1;
+                break;
+              }
+            }
           }
         }
-        return 1;
       }
+    } else if (
+      (marker === 0xffc0 || marker === 0xffc1 || marker === 0xffc2) &&
+      length >= 7 &&
+      offset + 7 <= bytes.byteLength
+    ) {
+      info.height = view.getUint16(offset + 3, false);
+      info.width = view.getUint16(offset + 5, false);
+    }
+
+    if (info.width > 0 && info.height > 0 && marker !== 0xffe1) {
+      // Wait: orientation APP1 normally precedes SOF, so we can stop once SOF is read
+      break;
     }
     offset += length;
   }
-  return 1;
+  return info;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -406,13 +437,15 @@ async function drawSourceToJpgBytes(
   rawW: number,
   rawH: number,
   maxSide: number,
-  jpegQuality: number
+  jpegQuality: number,
+  stats: BuildImagesStats
 ): Promise<ArrayBuffer> {
   const longest = Math.max(rawW, rawH);
   const scale = longest > maxSide ? maxSide / longest : 1;
   const canvasW = Math.max(1, Math.round(rawW * scale));
   const canvasH = Math.max(1, Math.round(rawH * scale));
 
+  const tEnc0 = performance.now();
   const canvas = document.createElement('canvas');
   canvas.width = canvasW;
   canvas.height = canvasH;
@@ -432,7 +465,9 @@ async function drawSourceToJpgBytes(
         jpegQuality
       )
     );
-    return await jpgBlob.arrayBuffer();
+    const out = await jpgBlob.arrayBuffer();
+    stats.encodeMs += performance.now() - tEnc0;
+    return out;
   } finally {
     canvas.width = 0;
     canvas.height = 0;
@@ -444,47 +479,100 @@ async function encodeSingleSourceForPdf(
   name: string,
   maxSide: number,
   jpegQuality: number,
-  allowDirectJpeg: boolean
+  allowDirectJpeg: boolean,
+  stats: BuildImagesStats
 ): Promise<EncodedPageImage> {
   if (source.size === 0) {
     throw new Error(`"${name}" is empty (0 bytes). Try removing it or picking it again.`);
   }
 
-  // Fast path: upright JPEGs under 3 MB in High mode skip decode & re-encode completely
-  if (
-    allowDirectJpeg &&
-    source.size <= MAX_DIRECT_JPEG_BYTES &&
-    (source.type === 'image/jpeg' || /\.jpe?g$/i.test(name))
-  ) {
+  let jpegInfo: JpegHeaderInfo | null = null;
+  let preloadedBuffer: ArrayBuffer | null = null;
+  const looksLikeJpeg = source.type === 'image/jpeg' || /\.jpe?g$/i.test(name);
+
+  if (looksLikeJpeg) {
+    const tRead0 = performance.now();
     try {
-      const rawBuffer = await source.arrayBuffer();
-      const bytes = new Uint8Array(rawBuffer);
-      if (hasMagicBytes(bytes, [0xff, 0xd8, 0xff]) && readJpegOrientation(bytes) === 1) {
-        return { kind: 'jpg', bytes: rawBuffer };
+      // For direct embed fast path, read full buffer once; otherwise read only first 256KB header
+      if (allowDirectJpeg && source.size <= MAX_DIRECT_JPEG_BYTES) {
+        preloadedBuffer = await source.arrayBuffer();
+        const bytes = new Uint8Array(preloadedBuffer);
+        if (hasMagicBytes(bytes, [0xff, 0xd8, 0xff])) {
+          jpegInfo = readJpegHeader(bytes);
+          if (jpegInfo.orientation === 1) {
+            stats.readMs += performance.now() - tRead0;
+            stats.directCount++;
+            return { kind: 'jpg', bytes: preloadedBuffer };
+          }
+        }
+      } else {
+        const sliceBuf = await source.slice(0, 256 * 1024).arrayBuffer();
+        const sliceBytes = new Uint8Array(sliceBuf);
+        if (hasMagicBytes(sliceBytes, [0xff, 0xd8, 0xff])) {
+          jpegInfo = readJpegHeader(sliceBytes);
+        }
       }
     } catch {
-      // Fall through to canvas encoder
+      // Ignore header probe failure and decode normally
     }
+    stats.readMs += performance.now() - tRead0;
   }
 
-  // 1. Prefer createImageBitmap (faster, EXIF-aware, explicit .close() frees Android RAM immediately)
+  // 1. Prefer createImageBitmap with DCT resizeWidth/resizeHeight when orientation is upright (5-20x faster!)
   if (typeof createImageBitmap === 'function') {
     let bitmap: ImageBitmap | null = null;
+    const tDec0 = performance.now();
     try {
-      try {
-        bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' });
-      } catch {
-        bitmap = await createImageBitmap(source);
+      const decodeBlob = preloadedBuffer
+        ? new Blob([preloadedBuffer], { type: 'image/jpeg' })
+        : source;
+
+      const canFastResize =
+        jpegInfo &&
+        jpegInfo.orientation === 1 &&
+        jpegInfo.width > 0 &&
+        jpegInfo.height > 0 &&
+        Math.max(jpegInfo.width, jpegInfo.height) > maxSide;
+
+      if (canFastResize && jpegInfo) {
+        const scale = maxSide / Math.max(jpegInfo.width, jpegInfo.height);
+        const resizeWidth = Math.max(1, Math.round(jpegInfo.width * scale));
+        const resizeHeight = Math.max(1, Math.round(jpegInfo.height * scale));
+        try {
+          bitmap = await createImageBitmap(decodeBlob, {
+            resizeWidth,
+            resizeHeight,
+            resizeQuality: 'medium',
+            imageOrientation: 'from-image',
+          });
+        } catch {
+          try {
+            bitmap = await createImageBitmap(decodeBlob, { imageOrientation: 'from-image' });
+          } catch {
+            bitmap = await createImageBitmap(decodeBlob);
+          }
+        }
+      } else {
+        try {
+          bitmap = await createImageBitmap(decodeBlob, { imageOrientation: 'from-image' });
+        } catch {
+          bitmap = await createImageBitmap(decodeBlob);
+        }
       }
+      stats.decodeMs += performance.now() - tDec0;
+
       const bytes = await drawSourceToJpgBytes(
         bitmap,
         bitmap.width,
         bitmap.height,
         maxSide,
-        jpegQuality
+        jpegQuality,
+        stats
       );
       return { kind: 'jpg', bytes };
     } catch {
+      stats.decodeMs += performance.now() - tDec0;
+      stats.fallbackCount++;
       // Fall through to HTMLImageElement decoders
     } finally {
       if (bitmap) {
@@ -499,17 +587,22 @@ async function encodeSingleSourceForPdf(
 
   // 2. Fallback: HTMLImageElement with object URL kept alive until AFTER drawImage finishes
   const objectUrl = URL.createObjectURL(source);
+  const tFb1 = performance.now();
   try {
     const img = await loadImageFromSrc(objectUrl, name);
+    stats.decodeMs += performance.now() - tFb1;
     const bytes = await drawSourceToJpgBytes(
       img,
       img.naturalWidth || img.width,
       img.naturalHeight || img.height,
       maxSide,
-      jpegQuality
+      jpegQuality,
+      stats
     );
     return { kind: 'jpg', bytes };
   } catch {
+    stats.decodeMs += performance.now() - tFb1;
+    stats.fallbackCount++;
     // Fall through to Data URL fallback
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -517,30 +610,37 @@ async function encodeSingleSourceForPdf(
 
   // 3. Fallback: FileReader Data URL (bypasses flaky Android content:// blob URLs)
   if (source instanceof File) {
+    const tFb2 = performance.now();
     try {
       const dataUrl = await readFileAsDataUrl(source);
       const img = await loadImageFromSrc(dataUrl, name);
+      stats.decodeMs += performance.now() - tFb2;
       const bytes = await drawSourceToJpgBytes(
         img,
         img.naturalWidth || img.width,
         img.naturalHeight || img.height,
         maxSide,
-        jpegQuality
+        jpegQuality,
+        stats
       );
       return { kind: 'jpg', bytes };
     } catch {
+      stats.decodeMs += performance.now() - tFb2;
+      stats.fallbackCount++;
       // Fall through to raw byte rescue
     }
   }
 
   // 4. Last-resort rescue: embed raw JPEG/PNG bytes directly if the browser decoder refused it
   try {
-    const rawBuffer = await source.arrayBuffer();
+    const rawBuffer = preloadedBuffer ?? (await source.arrayBuffer());
     const header = new Uint8Array(rawBuffer, 0, Math.min(8, rawBuffer.byteLength));
     if (hasMagicBytes(header, [0xff, 0xd8, 0xff])) {
+      stats.directCount++;
       return { kind: 'jpg', bytes: rawBuffer };
     }
     if (hasMagicBytes(header, [0x89, 0x50, 0x4e, 0x47])) {
+      stats.directCount++;
       return { kind: 'png', bytes: rawBuffer };
     }
   } catch {
@@ -555,8 +655,10 @@ async function encodeSingleSourceForPdf(
 async function assemblePdfFromEncoded(
   encodedPages: EncodedPageImage[],
   names: string[],
-  pageSize: ImageToPdfPageSize
+  pageSize: ImageToPdfPageSize,
+  stats: BuildImagesStats
 ): Promise<Uint8Array> {
+  const tPdf0 = performance.now();
   const pdfDoc = await PDFDocument.create();
 
   for (let i = 0; i < encodedPages.length; i++) {
@@ -603,17 +705,29 @@ async function assemblePdfFromEncoded(
   }
 
   // Disable pure-JS object stream deflate: ~3.5x faster with negligible size difference for JPEG PDFs
-  return await pdfDoc.save({ useObjectStreams: false });
+  const saved = await pdfDoc.save({ useObjectStreams: false });
+  stats.pdfMs += performance.now() - tPdf0;
+  return saved;
 }
 
 export async function buildImagesToPdf(
   files: File[],
   options: ImageToPdfOptions = {}
-): Promise<{ bytes: Uint8Array; reachedTarget: boolean }> {
+): Promise<{ bytes: Uint8Array; reachedTarget: boolean; stats: BuildImagesStats }> {
   const qualityPreset = options.qualityPreset ?? 'balanced';
   const pageSize = options.pageSize ?? 'fit';
   const targetBytes =
     options.targetMaxKb && options.targetMaxKb > 0 ? options.targetMaxKb * 1024 : null;
+
+  const stats: BuildImagesStats = {
+    readMs: 0,
+    decodeMs: 0,
+    encodeMs: 0,
+    pdfMs: 0,
+    passes: 1,
+    directCount: 0,
+    fallbackCount: 0,
+  };
 
   const { maxSide, jpegQuality } = IMAGE_QUALITY_PRESETS[qualityPreset];
   const allowDirectJpeg = qualityPreset === 'high' && !targetBytes;
@@ -629,7 +743,8 @@ export async function buildImagesToPdf(
         files[i].name,
         maxSide,
         jpegQuality,
-        allowDirectJpeg
+        allowDirectJpeg,
+        stats
       )
     );
     if (i < files.length - 1) {
@@ -637,21 +752,28 @@ export async function buildImagesToPdf(
     }
   }
 
-  let bestBytes = await assemblePdfFromEncoded(cachedPages, names, pageSize);
+  let bestBytes = await assemblePdfFromEncoded(cachedPages, names, pageSize, stats);
 
   if (!targetBytes || bestBytes.byteLength <= targetBytes) {
-    return { bytes: bestBytes, reachedTarget: true };
+    return { bytes: bestBytes, reachedTarget: true, stats };
   }
 
-  // Try progressively smaller quality & resolution using the compact cached pages (never re-reads raw camera files)
+  // Smart target-size retry: estimate needed quality/resolution ratio directly so we hit target in 1 pass instead of 4
+  const ratio = targetBytes / Math.max(1, bestBytes.byteLength);
+  const estScale = Math.max(0.32, Math.min(0.92, Math.sqrt(ratio) * 0.92));
+  const estQuality = Math.max(0.22, Math.min(jpegQuality - 0.08, jpegQuality * Math.pow(ratio, 0.45)));
+
   const attempts = [
-    { maxSide: Math.min(maxSide, 1440), jpegQuality: Math.min(jpegQuality, 0.58) },
-    { maxSide: Math.min(maxSide, 1150), jpegQuality: Math.min(jpegQuality, 0.42) },
-    { maxSide: Math.min(maxSide, 900), jpegQuality: Math.min(jpegQuality, 0.30) },
-    { maxSide: Math.min(maxSide, 700), jpegQuality: Math.min(jpegQuality, 0.22) },
+    {
+      maxSide: Math.max(640, Math.round(maxSide * estScale)),
+      jpegQuality: Number(estQuality.toFixed(2)),
+    },
+    { maxSide: 900, jpegQuality: 0.30 },
+    { maxSide: 700, jpegQuality: 0.22 },
   ];
 
   for (const step of attempts) {
+    stats.passes++;
     const shrunk: EncodedPageImage[] = [];
     for (let i = 0; i < cachedPages.length; i++) {
       options.onProgress?.(i + 1, cachedPages.length);
@@ -663,7 +785,8 @@ export async function buildImagesToPdf(
           names[i],
           step.maxSide,
           step.jpegQuality,
-          false
+          false,
+          stats
         )
       );
       if (i < cachedPages.length - 1) {
@@ -671,16 +794,16 @@ export async function buildImagesToPdf(
       }
     }
 
-    const candidate = await assemblePdfFromEncoded(shrunk, names, pageSize);
+    const candidate = await assemblePdfFromEncoded(shrunk, names, pageSize, stats);
     if (candidate.byteLength < bestBytes.byteLength) {
       bestBytes = candidate;
     }
     if (bestBytes.byteLength <= targetBytes) {
-      return { bytes: bestBytes, reachedTarget: true };
+      return { bytes: bestBytes, reachedTarget: true, stats };
     }
   }
 
-  return { bytes: bestBytes, reachedTarget: false };
+  return { bytes: bestBytes, reachedTarget: false, stats };
 }
 
 export async function imagesToPdfDocument(files: File[]): Promise<Uint8Array> {

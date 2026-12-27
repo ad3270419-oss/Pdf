@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  BuildImagesStats,
   ImageToPdfPageSize,
   ImageToPdfQuality,
   buildImagesToPdf,
@@ -40,6 +41,8 @@ interface FinishedPdf {
   reachedTarget: boolean;
   pageSize: ImageToPdfPageSize;
   elapsedMs: number;
+  saveMs: number;
+  stats: BuildImagesStats;
   previewUrls: string[];
 }
 
@@ -211,6 +214,7 @@ export default function ImageToPdfTool() {
       const blob = pdfBytesToBlob(result.bytes);
 
       setProgressText('Saving PDF to device...');
+      const saveStartedAt = performance.now();
       const saveResult = await saveAndRecordExport({
         blob,
         filename,
@@ -219,6 +223,7 @@ export default function ImageToPdfTool() {
         category: 'pdf',
         forceDownload: true,
       });
+      const saveMs = Math.max(0, Math.round(performance.now() - saveStartedAt));
 
       const savedFilename = saveResult.filename || filename;
       const elapsedMs = Math.max(100, Math.round(performance.now() - startedAt));
@@ -231,6 +236,8 @@ export default function ImageToPdfTool() {
         reachedTarget: result.reachedTarget,
         pageSize,
         elapsedMs,
+        saveMs,
+        stats: result.stats,
         previewUrls: items.map((i) => i.previewUrl),
       });
       setPreviewPageIndex(0);
@@ -321,6 +328,15 @@ export default function ImageToPdfTool() {
                 {finishedPdf.savedPath
                   ? `Saved to ${finishedPdf.savedPath}`
                   : 'Saved to your device Downloads'}
+              </div>
+              <div className="text-[10px] font-mono text-slate-400 mt-1 tabular-nums">
+                Read {(finishedPdf.stats.readMs / 1000).toFixed(1)}s · Decode{' '}
+                {(finishedPdf.stats.decodeMs / 1000).toFixed(1)}s · Encode{' '}
+                {(finishedPdf.stats.encodeMs / 1000).toFixed(1)}s · PDF{' '}
+                {(finishedPdf.stats.pdfMs / 1000).toFixed(1)}s · Save{' '}
+                {(finishedPdf.saveMs / 1000).toFixed(1)}s · {finishedPdf.stats.passes}p
+                {finishedPdf.stats.directCount > 0 ? ` · D${finishedPdf.stats.directCount}` : ''}
+                {finishedPdf.stats.fallbackCount > 0 ? ` · F${finishedPdf.stats.fallbackCount}` : ''}
               </div>
             </div>
           </div>
