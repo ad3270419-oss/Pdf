@@ -222,7 +222,7 @@ async function rebuildPdfFromRenderedPages(
   }
 
   return {
-    bytes: await outDoc.save({ useObjectStreams: true }),
+    bytes: await outDoc.save({ useObjectStreams: false }),
     recoveredPages,
     totalPages,
   };

@@ -38,8 +38,9 @@ interface FinishedPdf {
   savedPath?: string;
   pageCount: number;
   reachedTarget: boolean;
+  pageSize: ImageToPdfPageSize;
+  elapsedMs: number;
   previewUrls: string[];
-  previewBlobs: Blob[];
 }
 
 const QUALITY_OPTIONS: { id: ImageToPdfQuality; label: string; hint: string }[] = [
@@ -83,6 +84,7 @@ export default function ImageToPdfTool() {
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [isSharing, setIsSharing] = useState<boolean>(false);
   const [isSavingAgain, setIsSavingAgain] = useState<boolean>(false);
+  const [isSavingPageImage, setIsSavingPageImage] = useState<boolean>(false);
 
   const [finishedPdf, setFinishedPdf] = useState<FinishedPdf | null>(null);
   const [previewPageIndex, setPreviewPageIndex] = useState<number>(0);
@@ -90,21 +92,15 @@ export default function ImageToPdfTool() {
 
   const itemsRef = useRef<QueuedImage[]>([]);
   itemsRef.current = items;
-  const finishedRef = useRef<FinishedPdf | null>(null);
-  finishedRef.current = finishedPdf;
 
   useEffect(() => {
     return () => {
       itemsRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
-      finishedRef.current?.previewUrls.forEach((url) => URL.revokeObjectURL(url));
     };
   }, []);
 
   const clearFinishedPreview = () => {
-    setFinishedPdf((prev) => {
-      prev?.previewUrls.forEach((url) => URL.revokeObjectURL(url));
-      return null;
-    });
+    setFinishedPdf(null);
     setPreviewPageIndex(0);
     setActionMessage(null);
   };
@@ -199,6 +195,7 @@ export default function ImageToPdfTool() {
     setActionMessage(null);
     setProgressText('Preparing images...');
 
+    const startedAt = performance.now();
     try {
       const filename = formatPdfOutputName(outputName);
       const result = await buildImagesToPdf(
@@ -224,34 +221,17 @@ export default function ImageToPdfTool() {
       });
 
       const savedFilename = saveResult.filename || filename;
+      const elapsedMs = Math.max(100, Math.round(performance.now() - startedAt));
 
-      setProgressText('Building PDF preview...');
-      let previewUrls: string[] = [];
-      let previewBlobs: Blob[] = [];
-      try {
-        const previewFile = new File([blob], savedFilename, { type: 'application/pdf' });
-        const rendered = await renderPdfPagesToImages(previewFile, {
-          format: 'jpeg',
-          scale: 0.85,
-          quality: 0.78,
-        });
-        previewUrls = rendered.pages.map((p) => URL.createObjectURL(p.blob));
-        previewBlobs = rendered.pages.map((p) => p.blob);
-      } catch {
-        // If preview rendering fails on a low-memory phone, still show the saved PDF card
-        previewUrls = [];
-        previewBlobs = [];
-      }
-
-      clearFinishedPreview();
       setFinishedPdf({
         blob,
         filename: savedFilename,
         savedPath: saveResult.savedPath,
         pageCount: items.length,
         reachedTarget: result.reachedTarget,
-        previewUrls,
-        previewBlobs,
+        pageSize,
+        elapsedMs,
+        previewUrls: items.map((i) => i.previewUrl),
       });
       setPreviewPageIndex(0);
     } catch (err) {
@@ -331,6 +311,10 @@ export default function ImageToPdfTool() {
                 {finishedPdf.pageCount} {finishedPdf.pageCount === 1 ? 'page' : 'pages'} ·{' '}
                 <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
                   {formatBytes(finishedPdf.blob.size)}
+                </span>{' '}
+                ·{' '}
+                <span className="font-mono text-slate-500 dark:text-slate-400">
+                  {(finishedPdf.elapsedMs / 1000).toFixed(1)}s
                 </span>
               </div>
               <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-1">
@@ -349,7 +333,7 @@ export default function ImageToPdfTool() {
           )}
         </div>
 
-        {/* Rendered PDF Page Preview */}
+        {/* Instant PDF Page Preview */}
         <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
           <div className="flex items-center justify-between px-1">
             <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
@@ -362,11 +346,25 @@ export default function ImageToPdfTool() {
 
           <div className="rounded-2xl bg-slate-100 dark:bg-[#0B0D12] p-3 flex items-center justify-center min-h-[260px]">
             {activePreviewUrl ? (
-              <img
-                src={activePreviewUrl}
-                alt={`PDF page ${previewPageIndex + 1}`}
-                className="max-h-[420px] w-auto rounded-lg shadow-md border border-slate-200/80 dark:border-slate-800"
-              />
+              finishedPdf.pageSize === 'fit' ? (
+                <img
+                  src={activePreviewUrl}
+                  alt={`PDF page ${previewPageIndex + 1}`}
+                  className="max-h-[420px] w-auto rounded-lg shadow-md border border-slate-200/80 dark:border-slate-800 bg-white"
+                />
+              ) : (
+                <div
+                  className={`max-h-[420px] h-[380px] ${
+                    finishedPdf.pageSize === 'LETTER' ? 'aspect-[8.5/11]' : 'aspect-[210/297]'
+                  } bg-white rounded-lg shadow-md border border-slate-200/80 dark:border-slate-700 p-3 flex items-center justify-center`}
+                >
+                  <img
+                    src={activePreviewUrl}
+                    alt={`PDF page ${previewPageIndex + 1}`}
+                    className="max-h-full max-w-full object-contain"
+                  />
+                </div>
+              )
             ) : (
               <div className="text-xs text-slate-400 text-center py-8">
                 Preview not available on this device, but your PDF is saved and ready.
@@ -405,33 +403,57 @@ export default function ImageToPdfTool() {
             </div>
           )}
 
-          {finishedPdf.previewBlobs[previewPageIndex] && (
-            <button
-              type="button"
-              onClick={() => {
-                hapticTap();
-                const pageBlob = finishedPdf.previewBlobs[previewPageIndex];
-                const stem = finishedPdf.filename.replace(/\.pdf$/i, '');
-                const imgName = sanitiseFilename(`${stem}_Page${previewPageIndex + 1}.jpg`);
-                setErrorMessage(null);
-                void saveFile(pageBlob, imgName, 'image/jpeg').then((res) => {
-                  if (res.ok) {
-                    setActionMessage(
-                      res.savedPath
-                        ? `Saved page ${previewPageIndex + 1} image to ${res.savedPath}`
-                        : `Saved ${res.filename || imgName}`
-                    );
-                  } else if (res.method === 'error') {
-                    setErrorMessage(res.message || 'Could not save page image.');
-                  }
+          <button
+            type="button"
+            disabled={isSavingPageImage}
+            onClick={async () => {
+              hapticTap();
+              const pageNum = previewPageIndex + 1;
+              const stem = finishedPdf.filename.replace(/\.pdf$/i, '');
+              const imgName = sanitiseFilename(`${stem}_Page${pageNum}.jpg`);
+              setErrorMessage(null);
+              setActionMessage(null);
+              setIsSavingPageImage(true);
+              try {
+                const pdfFile = new File([finishedPdf.blob], finishedPdf.filename, {
+                  type: 'application/pdf',
                 });
-              }}
-              className="w-full min-h-[42px] rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-[#F43F5E]" />
-              Save Page {previewPageIndex + 1} as Image
-            </button>
-          )}
+                const rendered = await renderPdfPagesToImages(pdfFile, {
+                  format: 'jpeg',
+                  scale: 1.5,
+                  quality: 0.9,
+                  startPage: pageNum,
+                  endPage: pageNum,
+                });
+                const pageBlob = rendered.pages[0]?.blob;
+                if (!pageBlob) throw new Error('Could not export this page as an image.');
+                const res = await saveFile(pageBlob, imgName, 'image/jpeg');
+                if (res.ok) {
+                  setActionMessage(
+                    res.savedPath
+                      ? `Saved page ${pageNum} image to ${res.savedPath}`
+                      : `Saved ${res.filename || imgName}`
+                  );
+                } else if (res.method === 'error') {
+                  setErrorMessage(res.message || 'Could not save page image.');
+                }
+              } catch (err) {
+                setErrorMessage(
+                  err instanceof Error && err.message
+                    ? err.message
+                    : 'Could not save page image.'
+                );
+              } finally {
+                setIsSavingPageImage(false);
+              }
+            }}
+            className="w-full min-h-[42px] rounded-2xl bg-slate-100 dark:bg-slate-800 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#F43F5E]" />
+            {isSavingPageImage
+              ? `Saving Page ${previewPageIndex + 1}...`
+              : `Save Page ${previewPageIndex + 1} as Image`}
+          </button>
         </div>
 
         {errorMessage && (
