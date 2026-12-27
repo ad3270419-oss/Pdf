@@ -221,6 +221,48 @@ async function resolveUniqueDocumentsName(folderPath: string, baseFilename: stri
   return `${truncateUtf16Safe(stem, maxStem)}_${stamp}${ext}`;
 }
 
+const CHUNK_WRITE_THRESHOLD_BYTES = 3 * 1024 * 1024;
+// Exact multiple of 3 so every base64 chunk has zero mid-stream '=' padding
+const CHUNK_SIZE_BYTES = 3 * 524288; // 1.5 MB raw (~2 MB base64)
+
+async function writeBlobToNative(
+  blob: Blob,
+  path: string,
+  directory: Directory
+): Promise<void> {
+  if (blob.size <= CHUNK_WRITE_THRESHOLD_BYTES) {
+    const base64Data = await blobToBase64(blob);
+    await Filesystem.writeFile({
+      path,
+      data: base64Data,
+      directory,
+      recursive: true,
+    });
+    return;
+  }
+
+  let offset = 0;
+  while (offset < blob.size) {
+    const end = Math.min(offset + CHUNK_SIZE_BYTES, blob.size);
+    const chunkBase64 = await blobToBase64(blob.slice(offset, end));
+    if (offset === 0) {
+      await Filesystem.writeFile({
+        path,
+        data: chunkBase64,
+        directory,
+        recursive: true,
+      });
+    } else {
+      await Filesystem.appendFile({
+        path,
+        data: chunkBase64,
+        directory,
+      });
+    }
+    offset = end;
+  }
+}
+
 /**
  * Saves an exported Blob directly to device storage WITHOUT opening the Share sheet:
  * - On Capacitor native (Android/iOS): saves inside Documents/PocketForge/{PDF|Image|Audio}/<filename>.
@@ -244,8 +286,6 @@ export async function saveFile(
   const folderPath = `${APP_EXPORT_FOLDER}/${subfolder}`;
 
   try {
-    const base64Data = await blobToBase64(blob);
-
     // Ensure permission on older Android versions (no-op / granted on Android 11+)
     try {
       const perm = await Filesystem.checkPermissions();
@@ -259,12 +299,7 @@ export async function saveFile(
     try {
       const uniqueName = await resolveUniqueDocumentsName(folderPath, safeName);
       const targetPath = `${folderPath}/${uniqueName}`;
-      await Filesystem.writeFile({
-        path: targetPath,
-        data: base64Data,
-        directory: Directory.Documents,
-        recursive: true,
-      });
+      await writeBlobToNative(blob, targetPath, Directory.Documents);
       return {
         ok: true,
         method: 'native-saved',
@@ -274,12 +309,7 @@ export async function saveFile(
     } catch {
       // Fallback to private app Data folder using a unique subfolder so the filename stays clean
       const fallbackPath = `${folderPath}/${Date.now()}/${safeName}`;
-      await Filesystem.writeFile({
-        path: fallbackPath,
-        data: base64Data,
-        directory: Directory.Data,
-        recursive: true,
-      });
+      await writeBlobToNative(blob, fallbackPath, Directory.Data);
       return {
         ok: true,
         method: 'native-saved',
@@ -327,14 +357,7 @@ export async function shareFile(
   let fileWritten = false;
 
   try {
-    const base64Data = await blobToBase64(blob);
-
-    await Filesystem.writeFile({
-      path: cachePath,
-      data: base64Data,
-      directory: Directory.Cache,
-      recursive: true,
-    });
+    await writeBlobToNative(blob, cachePath, Directory.Cache);
     fileWritten = true;
 
     const { uri } = await Filesystem.getUri({

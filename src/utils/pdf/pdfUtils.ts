@@ -321,10 +321,12 @@ export interface ImageToPdfOptions {
 const IMAGE_QUALITY_PRESETS: Record<ImageToPdfQuality, { maxSide: number; jpegQuality: number }> = {
   small: { maxSide: 1150, jpegQuality: 0.54 },
   balanced: { maxSide: 1600, jpegQuality: 0.76 },
-  high: { maxSide: 2048, jpegQuality: 0.85 },
+  high: { maxSide: 2200, jpegQuality: 0.88 },
 };
 
-const MAX_DIRECT_JPEG_BYTES = 6 * 1024 * 1024;
+// Keep direct zero-encode embed for already-compact JPEGs (<= 1.2 MB).
+// Larger 3-5 MB camera photos go through the fast native engine so 11-50 page PDFs stay crisp, light, and crash-free.
+const MAX_DIRECT_JPEG_BYTES = 1200 * 1024;
 
 export interface BuildImagesStats {
   readMs: number;
