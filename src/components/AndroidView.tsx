@@ -101,7 +101,18 @@ export default function AndroidView() {
     activeTab: 'home' as ActiveTab,
   });
   navStateRef.current = { isQuickSheetOpen, activeToolId, activeTab };
+  const tabHistoryRef = useRef<ActiveTab[]>([]);
   const lastBackPressRef = useRef<number>(0);
+
+  const pushCurrentTab = (nextTab: ActiveTab) => {
+    const curr = navStateRef.current.activeTab;
+    if (curr === nextTab) return;
+    const stack = tabHistoryRef.current;
+    if (stack[stack.length - 1] !== curr) {
+      stack.push(curr);
+      if (stack.length > 20) stack.shift();
+    }
+  };
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -109,6 +120,15 @@ export default function AndroidView() {
     let cancelled = false;
 
     void CapacitorApp.addListener('backButton', () => {
+      // Allow any open in-tool overlay (e.g., full-screen page viewer) to close first
+      const backEvent = new CustomEvent('pocketforge:back', { cancelable: true });
+      window.dispatchEvent(backEvent);
+      if (backEvent.defaultPrevented) {
+        hapticTap();
+        lastBackPressRef.current = 0;
+        return;
+      }
+
       const state = navStateRef.current;
       if (state.isQuickSheetOpen) {
         hapticTap();
@@ -116,10 +136,18 @@ export default function AndroidView() {
         return;
       }
       if (state.activeToolId) {
+        // Return to the exact tab the tool was opened from
         hapticTap();
         lastBackPressRef.current = 0;
         setActiveToolId(null);
-        setActiveTab('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      const prevTab = tabHistoryRef.current.pop();
+      if (prevTab && prevTab !== state.activeTab) {
+        hapticTap();
+        lastBackPressRef.current = 0;
+        setActiveTab(prevTab);
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
@@ -130,7 +158,7 @@ export default function AndroidView() {
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      // On app Home screen: press/swipe back twice within 2 seconds to exit
+      // On app Home screen with no back history: press/swipe back twice within 2 seconds to exit
       const now = Date.now();
       if (now - lastBackPressRef.current < 2000) {
         lastBackPressRef.current = 0;
@@ -167,6 +195,11 @@ export default function AndroidView() {
 
   const handleSwitchTab = (tab: ActiveTab) => {
     hapticTap();
+    if (!activeToolId) {
+      pushCurrentTab(tab);
+    } else if (tab !== activeTab) {
+      pushCurrentTab(tab);
+    }
     setActiveToolId(null);
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -175,6 +208,7 @@ export default function AndroidView() {
   const handleQuickSheetSelect = (category: Exclude<ToolCategory, 'all'>) => {
     hapticTap();
     setIsQuickSheetOpen(false);
+    pushCurrentTab('tools');
     setActiveToolId(null);
     setActiveTab('tools');
     setSelectedCategory(category);

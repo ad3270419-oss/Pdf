@@ -13,6 +13,9 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   ImageToPdfPageSize,
@@ -46,7 +49,8 @@ interface FinishedPdf {
 const QUALITY_OPTIONS: { id: ImageToPdfQuality; label: string; hint: string }[] = [
   { id: 'small', label: 'Small', hint: 'Smallest file' },
   { id: 'balanced', label: 'Balanced', hint: 'Clear & light' },
-  { id: 'high', label: 'High', hint: 'Sharpest look' },
+  { id: 'high', label: 'High', hint: 'Sharp & light' },
+  { id: 'original', label: 'Original', hint: 'No compression' },
 ];
 
 const PAGE_SIZE_OPTIONS: { id: ImageToPdfPageSize; label: string }[] = [
@@ -89,12 +93,25 @@ export default function ImageToPdfTool() {
   const [finishedPdf, setFinishedPdf] = useState<FinishedPdf | null>(null);
   const [previewPageIndex, setPreviewPageIndex] = useState<number>(0);
   const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [viewerZoomed, setViewerZoomed] = useState<boolean>(false);
 
   const itemsRef = useRef<QueuedImage[]>([]);
   itemsRef.current = items;
+  const viewerIndexRef = useRef<number | null>(null);
+  viewerIndexRef.current = viewerIndex;
 
   useEffect(() => {
+    const onAppBack = (e: Event) => {
+      if (viewerIndexRef.current !== null) {
+        e.preventDefault();
+        setViewerIndex(null);
+        setViewerZoomed(false);
+      }
+    };
+    window.addEventListener('pocketforge:back', onAppBack);
     return () => {
+      window.removeEventListener('pocketforge:back', onAppBack);
       itemsRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
     };
   }, []);
@@ -558,44 +575,59 @@ export default function ImageToPdfTool() {
               <span className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase">
                 Page Order
               </span>
-              <span className="text-[11px] text-slate-400">Use arrows to reorder</span>
+              <span className="text-[11px] text-slate-400">Tap page to view</span>
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {items.map((item, idx) => (
                 <div key={item.id} className="py-2.5 flex items-center gap-3">
-                  {brokenIds[item.id] ? (
-                    <div className="w-12 h-14 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center text-rose-500 shrink-0">
-                      <AlertCircle className="w-5 h-5" />
-                    </div>
-                  ) : (
-                    <img
-                      src={item.previewUrl}
-                      alt={item.file.name}
-                      decoding="async"
-                      loading="lazy"
-                      onError={() =>
-                        setBrokenIds((prev) => ({ ...prev, [item.id]: true }))
-                      }
-                      className="w-12 h-14 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[10px] font-extrabold text-[#F43F5E] uppercase tracking-wider">
-                      Page {idx + 1}
-                    </div>
-                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {item.file.name}
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      {formatBytes(item.file.size)}
-                      {brokenIds[item.id] && (
-                        <span className="ml-1.5 font-sans font-bold text-rose-500">
-                          • Preview failed
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticTap();
+                      setViewerZoomed(false);
+                      setViewerIndex(idx);
+                    }}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer active:opacity-80 transition-opacity"
+                  >
+                    {brokenIds[item.id] ? (
+                      <div className="w-12 h-14 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center text-rose-500 shrink-0">
+                        <AlertCircle className="w-5 h-5" />
+                      </div>
+                    ) : (
+                      <div className="relative shrink-0">
+                        <img
+                          src={item.previewUrl}
+                          alt={item.file.name}
+                          decoding="async"
+                          loading="lazy"
+                          onError={() =>
+                            setBrokenIds((prev) => ({ ...prev, [item.id]: true }))
+                          }
+                          className="w-12 h-14 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700"
+                        />
+                        <span className="absolute bottom-1 right-1 w-4 h-4 rounded-md bg-black/65 text-white flex items-center justify-center">
+                          <ZoomIn className="w-2.5 h-2.5" />
                         </span>
-                      )}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-extrabold text-[#F43F5E] uppercase tracking-wider">
+                        Page {idx + 1}
+                      </div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {item.file.name}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {formatBytes(item.file.size)}
+                        {brokenIds[item.id] && (
+                          <span className="ml-1.5 font-sans font-bold text-rose-500">
+                            • Preview failed
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </button>
                   <div className="flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
@@ -627,6 +659,19 @@ export default function ImageToPdfTool() {
                 </div>
               ))}
             </div>
+
+            {/* Convenient Add More Images button right below the list */}
+            <label className="mt-1 w-full min-h-[44px] rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#F43F5E] bg-slate-50/70 dark:bg-[#0B0D12]/60 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 cursor-pointer transition-colors">
+              <FilePlus2 className="w-4 h-4 text-[#F43F5E]" />
+              Add More Images
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={handleFileInput}
+                className="hidden"
+              />
+            </label>
           </div>
 
           {/* File Name, Compression & Size Options */}
@@ -653,7 +698,7 @@ export default function ImageToPdfTool() {
               <div className="text-[11px] font-bold tracking-[0.12em] text-slate-400 uppercase px-1">
                 Quality &amp; Compression
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 {QUALITY_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
@@ -673,6 +718,12 @@ export default function ImageToPdfTool() {
                   </button>
                 ))}
               </div>
+              {qualityPreset === 'original' && targetMaxKb === null && (
+                <p className="text-[11px] text-slate-400 px-1 pt-0.5">
+                  Keeps exact original image quality (no compression). Output PDF will be close to{' '}
+                  {formatBytes(items.reduce((sum, item) => sum + item.file.size, 0))}.
+                </p>
+              )}
             </div>
 
             {/* Page Size */}
@@ -737,6 +788,176 @@ export default function ImageToPdfTool() {
           </div>
         </>
       )}
+
+      {/* Full-Screen Page Viewer & Reorder Lightbox */}
+      {viewerIndex !== null && items[viewerIndex] && (() => {
+        const current = items[viewerIndex];
+        return (
+          <div className="fixed inset-0 z-50 bg-black/95 text-white flex flex-col">
+            {/* Top Bar */}
+            <div
+              style={{
+                paddingTop: 'calc(0.75rem + var(--sat))',
+                paddingLeft: 'max(1rem, var(--sal))',
+                paddingRight: 'max(1rem, var(--sar))',
+              }}
+              className="pb-3 flex items-center justify-between gap-3 border-b border-white/10"
+            >
+              <div className="min-w-0">
+                <div className="text-[11px] font-extrabold text-[#F43F5E] uppercase tracking-wider">
+                  Page {viewerIndex + 1} of {items.length}
+                </div>
+                <div className="text-xs font-bold text-white truncate">
+                  {current.file.name} ·{' '}
+                  <span className="font-mono text-white/60">{formatBytes(current.file.size)}</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    setViewerZoomed((z) => !z);
+                  }}
+                  aria-label={viewerZoomed ? 'Fit image' : 'Zoom in'}
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                >
+                  {viewerZoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    setViewerIndex(null);
+                    setViewerZoomed(false);
+                  }}
+                  aria-label="Close viewer"
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Image Stage */}
+            <div
+              className={`flex-1 overflow-auto flex ${
+                viewerZoomed ? 'items-start justify-start p-3' : 'items-center justify-center p-4'
+              }`}
+              onClick={() => {
+                if (!viewerZoomed) setViewerZoomed(true);
+                else setViewerZoomed(false);
+              }}
+            >
+              <img
+                src={current.previewUrl}
+                alt={current.file.name}
+                className={
+                  viewerZoomed
+                    ? 'max-w-none w-[200%] h-auto rounded-lg'
+                    : 'max-w-full max-h-full object-contain rounded-lg shadow-2xl'
+                }
+              />
+            </div>
+
+            {/* Bottom Controls: Prev/Next + Move Earlier/Later + Add More + Delete */}
+            <div
+              style={{
+                paddingBottom: 'calc(1rem + var(--sab))',
+                paddingLeft: 'max(1rem, var(--sal))',
+                paddingRight: 'max(1rem, var(--sar))',
+              }}
+              className="pt-3 border-t border-white/10 space-y-2.5 bg-black/80"
+            >
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={viewerIndex === 0}
+                  onClick={() => {
+                    hapticTap();
+                    setViewerZoomed(false);
+                    setViewerIndex((idx) => (idx !== null ? Math.max(0, idx - 1) : null));
+                  }}
+                  className="min-h-[42px] rounded-2xl bg-white/10 disabled:opacity-30 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Prev Page
+                </button>
+                <button
+                  type="button"
+                  disabled={viewerIndex >= items.length - 1}
+                  onClick={() => {
+                    hapticTap();
+                    setViewerZoomed(false);
+                    setViewerIndex((idx) =>
+                      idx !== null ? Math.min(items.length - 1, idx + 1) : null
+                    );
+                  }}
+                  className="min-h-[42px] rounded-2xl bg-white/10 disabled:opacity-30 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  Next Page
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  disabled={viewerIndex === 0}
+                  onClick={() => {
+                    moveItem(viewerIndex, -1);
+                    setViewerIndex(Math.max(0, viewerIndex - 1));
+                  }}
+                  className="min-h-[40px] rounded-xl bg-white/10 disabled:opacity-30 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                  Up
+                </button>
+                <button
+                  type="button"
+                  disabled={viewerIndex >= items.length - 1}
+                  onClick={() => {
+                    moveItem(viewerIndex, 1);
+                    setViewerIndex(Math.min(items.length - 1, viewerIndex + 1));
+                  }}
+                  className="min-h-[40px] rounded-xl bg-white/10 disabled:opacity-30 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  Down
+                </button>
+                <label className="min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer">
+                  <FilePlus2 className="w-3.5 h-3.5 text-[#F43F5E]" />
+                  Add
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleFileInput}
+                    className="hidden"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextLen = items.length - 1;
+                    removeItem(current.id);
+                    setViewerZoomed(false);
+                    if (nextLen <= 0) {
+                      setViewerIndex(null);
+                    } else {
+                      setViewerIndex(Math.min(viewerIndex, nextLen - 1));
+                    }
+                  }}
+                  className="min-h-[40px] rounded-xl bg-rose-500/20 text-rose-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

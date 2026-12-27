@@ -308,7 +308,7 @@ export async function updatePdfMetadata(
   return await doc.save();
 }
 
-export type ImageToPdfQuality = 'small' | 'balanced' | 'high';
+export type ImageToPdfQuality = 'small' | 'balanced' | 'high' | 'original';
 export type ImageToPdfPageSize = 'fit' | 'A4' | 'LETTER';
 
 export interface ImageToPdfOptions {
@@ -322,10 +322,11 @@ const IMAGE_QUALITY_PRESETS: Record<ImageToPdfQuality, { maxSide: number; jpegQu
   small: { maxSide: 1150, jpegQuality: 0.54 },
   balanced: { maxSide: 1600, jpegQuality: 0.76 },
   high: { maxSide: 2200, jpegQuality: 0.88 },
+  original: { maxSide: 0, jpegQuality: 0.96 },
 };
 
-// Keep direct zero-encode embed for already-compact JPEGs (<= 1.2 MB).
-// Larger 3-5 MB camera photos go through the fast native engine so 11-50 page PDFs stay crisp, light, and crash-free.
+// Keep direct zero-encode embed for compact JPEGs (<= 1.2 MB) in High mode.
+// In Original mode with no target cap, ALL valid JPEGs/PNGs embed 100% raw byte-for-byte.
 const MAX_DIRECT_JPEG_BYTES = 1200 * 1024;
 
 export interface BuildImagesStats {
@@ -485,7 +486,7 @@ async function drawSourceToJpgBytes(
   isOpaque = false
 ): Promise<ArrayBuffer> {
   const longest = Math.max(rawW, rawH);
-  const scale = longest > maxSide ? maxSide / longest : 1;
+  const scale = maxSide > 0 && longest > maxSide ? maxSide / longest : 1;
   const canvasW = Math.max(1, Math.round(rawW * scale));
   const canvasH = Math.max(1, Math.round(rawH * scale));
 
@@ -524,12 +525,14 @@ async function drawSourceToJpgBytes(
   }
 }
 
+type DirectEmbedMode = 'none' | 'compact' | 'original';
+
 async function encodeSingleSourceForPdf(
   source: File | Blob,
   name: string,
   maxSide: number,
   jpegQuality: number,
-  allowDirectJpeg: boolean,
+  directMode: DirectEmbedMode,
   stats: BuildImagesStats
 ): Promise<EncodedPageImage> {
   if (source.size === 0) {
@@ -539,12 +542,33 @@ async function encodeSingleSourceForPdf(
   let jpegInfo: JpegHeaderInfo | null = null;
   let preloadedBuffer: ArrayBuffer | null = null;
   const looksLikeJpeg = source.type === 'image/jpeg' || /\.jpe?g$/i.test(name);
+  const looksLikePng = source.type === 'image/png' || /\.png$/i.test(name);
+
+  // Original mode: embed valid PNGs 100% raw byte-for-byte with zero compression
+  if (directMode === 'original' && looksLikePng) {
+    const tRead0 = performance.now();
+    try {
+      const rawBuf = await source.arrayBuffer();
+      const header = new Uint8Array(rawBuf, 0, Math.min(8, rawBuf.byteLength));
+      if (hasMagicBytes(header, [0x89, 0x50, 0x4e, 0x47])) {
+        stats.readMs += performance.now() - tRead0;
+        stats.directCount++;
+        return { kind: 'png', bytes: rawBuf, orientation: 1 };
+      }
+    } catch {
+      // Fall through to decoder
+    }
+    stats.readMs += performance.now() - tRead0;
+  }
 
   if (looksLikeJpeg) {
     const tRead0 = performance.now();
     try {
-      // Fast path: in High mode with no size cap, embed EXIF 1/3/6/8 JPEGs directly (0ms decode, 0ms encode!)
-      if (allowDirectJpeg && source.size <= MAX_DIRECT_JPEG_BYTES) {
+      const shouldDirectEmbed =
+        directMode === 'original' ||
+        (directMode === 'compact' && source.size <= MAX_DIRECT_JPEG_BYTES);
+
+      if (shouldDirectEmbed) {
         preloadedBuffer = await source.arrayBuffer();
         const bytes = new Uint8Array(preloadedBuffer);
         if (hasMagicBytes(bytes, [0xff, 0xd8, 0xff])) {
@@ -601,6 +625,7 @@ async function encodeSingleSourceForPdf(
         : source;
 
       const canFastResize =
+        maxSide > 0 &&
         jpegInfo &&
         DIRECT_EMBED_ORIENTATIONS.has(jpegInfo.orientation) &&
         jpegInfo.width > 0 &&
@@ -864,7 +889,12 @@ export async function buildImagesToPdf(
   };
 
   const { maxSide, jpegQuality } = IMAGE_QUALITY_PRESETS[qualityPreset];
-  const allowDirectJpeg = qualityPreset === 'high' && !targetBytes;
+  const directMode: DirectEmbedMode =
+    !targetBytes && qualityPreset === 'original'
+      ? 'original'
+      : !targetBytes && qualityPreset === 'high'
+        ? 'compact'
+        : 'none';
   const names = files.map((f) => f.name);
 
   // Pass 1: decode & encode each original file once, freeing its bitmap immediately
@@ -877,7 +907,7 @@ export async function buildImagesToPdf(
         files[i].name,
         maxSide,
         jpegQuality,
-        allowDirectJpeg,
+        directMode,
         stats
       )
     );
@@ -889,17 +919,20 @@ export async function buildImagesToPdf(
   let bestBytes = await assemblePdfFromEncoded(cachedPages, names, pageSize, stats);
 
   if (!targetBytes || bestBytes.byteLength <= targetBytes) {
+    // Release raw page buffers early so GC can reclaim RAM immediately (crucial for Original 40MB+ PDFs)
+    cachedPages.length = 0;
     return { bytes: bestBytes, reachedTarget: true, stats };
   }
 
   // Smart target-size retry: estimate needed quality/resolution ratio directly so we hit target in 1 pass instead of 4
+  const baseMaxSide = maxSide > 0 ? maxSide : 2200;
   const ratio = targetBytes / Math.max(1, bestBytes.byteLength);
   const estScale = Math.max(0.32, Math.min(0.92, Math.sqrt(ratio) * 0.92));
   const estQuality = Math.max(0.22, Math.min(jpegQuality - 0.08, jpegQuality * Math.pow(ratio, 0.45)));
 
   const attempts = [
     {
-      maxSide: Math.max(640, Math.round(maxSide * estScale)),
+      maxSide: Math.max(640, Math.round(baseMaxSide * estScale)),
       jpegQuality: Number(estQuality.toFixed(2)),
     },
     { maxSide: 900, jpegQuality: 0.30 },
@@ -919,7 +952,7 @@ export async function buildImagesToPdf(
           names[i],
           step.maxSide,
           step.jpegQuality,
-          false,
+          'none',
           stats
         )
       );
