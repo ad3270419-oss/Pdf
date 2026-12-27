@@ -37,6 +37,7 @@ export default function AudioMergerTool() {
   const [exportFormat, setExportFormat] = useState<'wav' | 'mp3'>('mp3');
   const [mp3Kbps, setMp3Kbps] = useState<Mp3Bitrate>(128);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
 
@@ -59,6 +60,7 @@ export default function AudioMergerTool() {
     hapticTap();
     stopPreview();
     setSavedExport(null);
+    setErrorMessage(null);
     setTracks([
       { id: 'demo_1', name: 'Track_01_Chime.wav', buffer: createDemoAudioBuffer('chime', 3.5) },
       { id: 'demo_2', name: 'Track_02_Synth.wav', buffer: createDemoAudioBuffer('synth-beat', 4.0) },
@@ -71,22 +73,35 @@ export default function AudioMergerTool() {
     if (!files || files.length === 0) return;
     stopPreview();
     setSavedExport(null);
+    setErrorMessage(null);
     const added: AudioTrackItem[] = [];
+    const failed: string[] = [];
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      added.push({
-        id: `${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-        name: f.name,
-        buffer: await decodeAudioFile(f),
+      try {
+        added.push({
+          id: `${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          name: f.name,
+          buffer: await decodeAudioFile(f),
+        });
+      } catch {
+        failed.push(f.name);
+      }
+    }
+    if (added.length > 0) {
+      setTracks((prev) => {
+        const next = [...prev, ...added];
+        if (!outputName.trim()) {
+          setOutputName(`Merged_${next.length}_Tracks`);
+        }
+        return next;
       });
     }
-    setTracks((prev) => {
-      const next = [...prev, ...added];
-      if (!outputName.trim()) {
-        setOutputName(`Merged_${next.length}_Tracks`);
-      }
-      return next;
-    });
+    if (failed.length > 0) {
+      setErrorMessage(
+        `Could not read: ${failed.join(', ')}. Please use standard MP3, WAV, M4A, or OGG files.`
+      );
+    }
     e.target.value = '';
   };
 
@@ -151,6 +166,11 @@ export default function AudioMergerTool() {
 
   return (
     <div className="space-y-4">
+      {errorMessage && (
+        <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-bold text-rose-600 dark:text-rose-400">
+          {errorMessage}
+        </div>
+      )}
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
         <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 hover:border-[#F43F5E] transition-colors cursor-pointer bg-slate-50/50 dark:bg-[#0B0D12]/50 text-center">
           <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />

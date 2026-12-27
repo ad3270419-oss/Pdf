@@ -37,6 +37,7 @@ export default function AudioTrimmerTool() {
   const [mp3Kbps, setMp3Kbps] = useState<Mp3Bitrate>(128);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playheadSec, setPlayheadSec] = useState<number>(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
@@ -66,6 +67,7 @@ export default function AudioTrimmerTool() {
   const applyLoadedBuffer = (buf: AudioBuffer, name: string) => {
     stopPlayback();
     setSavedExport(null);
+    setErrorMessage(null);
     setAudioBuffer(buf);
     setTrackName(name);
     setOutputName(`${name.replace(/\.[^.]+$/, '')}_Trimmed`);
@@ -83,7 +85,15 @@ export default function AudioTrimmerTool() {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    applyLoadedBuffer(await decodeAudioFile(file), file.name);
+    setErrorMessage(null);
+    try {
+      applyLoadedBuffer(await decodeAudioFile(file), file.name);
+    } catch {
+      setErrorMessage(
+        `Could not read "${file.name}". Please try a standard MP3, WAV, M4A, or OGG audio file.`
+      );
+    }
+    e.target.value = '';
   };
 
   const handlePlayPreview = () => {
@@ -165,6 +175,11 @@ export default function AudioTrimmerTool() {
 
   return (
     <div className="space-y-4">
+      {errorMessage && (
+        <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-bold text-rose-600 dark:text-rose-400">
+          {errorMessage}
+        </div>
+      )}
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
         <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 hover:border-[#F43F5E] transition-colors cursor-pointer bg-slate-50/50 dark:bg-[#0B0D12]/50 text-center">
           <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />

@@ -14,7 +14,29 @@ export interface LoadedImageInfo {
   sizeBytes: number;
 }
 
-export function loadImageFile(file: File): Promise<LoadedImageInfo> {
+function readImageViaObjectUrl(file: File): Promise<LoadedImageInfo> {
+  const objectUrl = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        file,
+        img,
+        dataUrl: objectUrl,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        sizeBytes: file.size,
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Could not decode "${file.name}".`));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function readImageViaDataUrl(file: File): Promise<LoadedImageInfo> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -30,12 +52,29 @@ export function loadImageFile(file: File): Promise<LoadedImageInfo> {
           sizeBytes: file.size,
         });
       };
-      img.onerror = () => reject(new Error('Failed to decode image file.'));
+      img.onerror = () => reject(new Error(`Could not decode "${file.name}".`));
       img.src = dataUrl;
     };
-    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));
     reader.readAsDataURL(file);
   });
+}
+
+export async function loadImageFile(file: File): Promise<LoadedImageInfo> {
+  if (file.size === 0) {
+    throw new Error(`"${file.name}" is empty (0 bytes). Try picking another photo.`);
+  }
+  try {
+    return await readImageViaObjectUrl(file);
+  } catch {
+    try {
+      return await readImageViaDataUrl(file);
+    } catch {
+      throw new Error(
+        `Could not open "${file.name}". It may be damaged, unsupported (like HEIC), or moved from storage.`
+      );
+    }
+  }
 }
 
 /**
@@ -172,9 +211,9 @@ export async function compressImageToTargetKb(
   const targetBytes = Math.max(4 * 1024, targetKb * 1024);
   const rawW = img.naturalWidth || img.width;
   const rawH = img.naturalHeight || img.height;
-  // Cap initial working side so huge phone photos don't exhaust mobile WebView memory
+  // Cap initial working side so huge phone photos don't exhaust mobile WebView memory or stall resizing
   const initialLongest = Math.max(rawW, rawH);
-  const initialCap = initialLongest > 2600 ? 2600 / initialLongest : 1.0;
+  const initialCap = initialLongest > 2048 ? 2048 / initialLongest : 1.0;
 
   let scale = initialCap;
   let bestBlob: Blob | null = null;
@@ -197,6 +236,8 @@ export async function compressImageToTargetKb(
     if (!ctx) {
       throw new Error('Unable to process this image on device.');
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'medium';
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
@@ -294,12 +335,20 @@ export function applyDocScannerEffect(
   img: HTMLImageElement,
   options: DocScanOptions
 ): HTMLCanvasElement {
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
+  const rawW = img.naturalWidth || img.width;
+  const rawH = img.naturalHeight || img.height;
+  // Cap working size at 2048px so huge phone photos don't freeze the UI or exhaust RAM on pixel loops
+  const maxSide = 2048;
+  const longest = Math.max(rawW, rawH);
+  const scale = longest > maxSide ? maxSide / longest : 1;
+  const w = Math.max(1, Math.round(rawW * scale));
+  const h = Math.max(1, Math.round(rawH * scale));
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
   ctx.drawImage(img, 0, 0, w, h);
 
   const imgData = ctx.getImageData(0, 0, w, h);

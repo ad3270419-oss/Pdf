@@ -26,11 +26,13 @@ export default function BulkRenameTool() {
   const [startNumber, setStartNumber] = useState<number>(1);
   const [zeroPadding, setZeroPadding] = useState<number>(2);
   const [isExporting, setIsExporting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleBatch = () => {
     hapticTap();
     setSavedExport(null);
+    setErrorMessage(null);
     const mockNames = ['IMG_001.jpg', 'IMG_002.jpg', 'DSC_048.png', 'Shot_19.webp'];
     const generated: QueuedImageFile[] = mockNames.map((name, idx) => {
       const canvas = document.createElement('canvas');
@@ -43,6 +45,8 @@ export default function BulkRenameTool() {
       ctx.font = 'bold 28px sans-serif';
       ctx.fillText(`Image #${idx + 1}`, 110, 130);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      canvas.width = 0;
+      canvas.height = 0;
       const byteStr = atob(dataUrl.split(',')[1]);
       const arr = new Uint8Array(byteStr.length);
       for (let i = 0; i < byteStr.length; i++) arr[i] = byteStr.charCodeAt(i);
@@ -60,6 +64,7 @@ export default function BulkRenameTool() {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
     setSavedExport(null);
+    setErrorMessage(null);
     const added: QueuedImageFile[] = Array.from(fileList).map((file, idx) => ({
       id: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       file,
@@ -87,14 +92,20 @@ export default function BulkRenameTool() {
     if (items.length === 0) return;
     hapticTap();
     setIsExporting(true);
+    setErrorMessage(null);
     setSavedExport(null);
     try {
       const zip = new JSZip();
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
-        zip.file(formatTargetFilename(i, item.ext), await item.file.arrayBuffer());
+        try {
+          zip.file(formatTargetFilename(i, item.ext), await item.file.arrayBuffer());
+        } catch {
+          throw new Error(`Could not read "${item.file.name}". Try removing it or picking it again.`);
+        }
       }
-      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      // Images are already compressed — STORE is ~10x faster with virtually identical ZIP size
+      const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
       const filename = formatNamedOutput(
         zipName || `${prefix.trim() || 'Scan'}_Batch`,
         'PocketForge_Batch',
@@ -115,6 +126,10 @@ export default function BulkRenameTool() {
         note: `Packed ${items.length} renamed image(s).`,
         folderCategory: 'image',
       });
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error && err.message ? err.message : 'Could not create ZIP archive.'
+      );
     } finally {
       setIsExporting(false);
     }
@@ -122,6 +137,11 @@ export default function BulkRenameTool() {
 
   return (
     <div className="space-y-4">
+      {errorMessage && (
+        <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-bold text-rose-600 dark:text-rose-400">
+          {errorMessage}
+        </div>
+      )}
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
         <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 hover:border-[#F43F5E] transition-colors cursor-pointer bg-slate-50/50 dark:bg-[#0B0D12]/50 text-center">
           <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />

@@ -30,6 +30,7 @@ export default function DocScanEffectTool() {
   });
   const [scannedBlob, setScannedBlob] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleReceipt = () => {
@@ -56,38 +57,67 @@ export default function DocScanEffectTool() {
 
     canvas.toBlob(async (blob) => {
       if (!blob) return;
-      const info = await loadImageFile(new File([blob], 'Receipt.jpg', { type: 'image/jpeg' }));
-      setSourceInfo(info);
-      setOutputName('Receipt_Scan');
-      setSavedExport(null);
+      try {
+        const info = await loadImageFile(new File([blob], 'Receipt.jpg', { type: 'image/jpeg' }));
+        setSourceInfo(info);
+        setOutputName('Receipt_Scan');
+        setSavedExport(null);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Could not load sample photo.');
+      }
     }, 'image/jpeg');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const info = await loadImageFile(file);
-    setSourceInfo(info);
-    setOutputName(`${file.name.replace(/\.[^.]+$/, '')}_Scan`);
-    setSavedExport(null);
+    setErrorMessage(null);
+    try {
+      const info = await loadImageFile(file);
+      setSourceInfo(info);
+      setOutputName(`${file.name.replace(/\.[^.]+$/, '')}_Scan`);
+      setSavedExport(null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not open this image.');
+    }
+    e.target.value = '';
   };
 
   useEffect(() => {
     if (!sourceInfo) return;
     let cancelled = false;
     setSavedExport(null);
-    const outCanvas = applyDocScannerEffect(sourceInfo.img, options);
-    canvasToBlobWithFormat(outCanvas, 'image/jpeg', quality / 100).then((blob) => {
-      if (cancelled) return;
-      setScannedBlob(blob);
-      const url = URL.createObjectURL(blob);
-      setPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return url;
-      });
-    });
+    const timer = setTimeout(() => {
+      try {
+        const outCanvas = applyDocScannerEffect(sourceInfo.img, options);
+        canvasToBlobWithFormat(outCanvas, 'image/jpeg', quality / 100)
+          .then((blob) => {
+            outCanvas.width = 0;
+            outCanvas.height = 0;
+            if (cancelled) return;
+            setScannedBlob(blob);
+            const url = URL.createObjectURL(blob);
+            setPreviewUrl((prev) => {
+              if (prev) URL.revokeObjectURL(prev);
+              return url;
+            });
+          })
+          .catch((err) => {
+            outCanvas.width = 0;
+            outCanvas.height = 0;
+            if (!cancelled) {
+              setErrorMessage(err instanceof Error ? err.message : 'Could not process scan.');
+            }
+          });
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMessage(err instanceof Error ? err.message : 'Could not process scan.');
+        }
+      }
+    }, 120);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [sourceInfo, options, quality]);
 
@@ -113,6 +143,11 @@ export default function DocScanEffectTool() {
 
   return (
     <div className="space-y-4">
+      {errorMessage && (
+        <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-bold text-rose-600 dark:text-rose-400">
+          {errorMessage}
+        </div>
+      )}
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
         <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 hover:border-[#F43F5E] transition-colors cursor-pointer bg-slate-50/50 dark:bg-[#0B0D12]/50 text-center">
           <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />

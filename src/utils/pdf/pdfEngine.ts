@@ -115,6 +115,8 @@ async function renderPageToCanvas(
   if (!ctx) {
     throw new PdfToolError('Unable to prepare the page preview on this device.');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
 
   if (options?.whiteBackground !== false) {
     ctx.fillStyle = '#FFFFFF';
@@ -593,16 +595,19 @@ export async function compressPdf(
   const originalBytes = raw.byteLength;
   const targetBytes = targetMaxKb && targetMaxKb > 0 ? targetMaxKb * 1024 : null;
 
-  // Always compute a clean lossless version first
+  // Compute a clean lossless version first (skip on huge non-light PDFs so compression stays fast on mobile)
   let losslessBytes: Uint8Array = raw;
-  try {
-    const srcDoc = await PDFDocument.load(raw, { ignoreEncryption: true });
-    const cleanDoc = await PDFDocument.create();
-    const copied = await cleanDoc.copyPages(srcDoc, srcDoc.getPageIndices());
-    copied.forEach((p) => cleanDoc.addPage(p));
-    losslessBytes = await cleanDoc.save({ useObjectStreams: true });
-  } catch {
-    // Keep raw bytes if pdf-lib can't load directly
+  const shouldTryLossless = level === 'light' || originalBytes <= 25 * 1024 * 1024;
+  if (shouldTryLossless) {
+    try {
+      const srcDoc = await PDFDocument.load(raw, { ignoreEncryption: true });
+      const cleanDoc = await PDFDocument.create();
+      const copied = await cleanDoc.copyPages(srcDoc, srcDoc.getPageIndices());
+      copied.forEach((p) => cleanDoc.addPage(p));
+      losslessBytes = await cleanDoc.save({ useObjectStreams: level === 'light' });
+    } catch {
+      // Keep raw bytes if pdf-lib can't load directly
+    }
   }
 
   throwIfAborted(signal);
@@ -734,7 +739,7 @@ export async function repairPdf(
     }
 
     if (recoveredPages > 0) {
-      const bytes = await cleanDoc.save({ useObjectStreams: true });
+      const bytes = await cleanDoc.save({ useObjectStreams: false });
       return { bytes, method: 'structure', recoveredPages, totalPages };
     }
   } catch {

@@ -31,6 +31,7 @@ export default function ImageConverterTool() {
   const [quality, setQuality] = useState<number>(88);
   const [convertedBlob, setConvertedBlob] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savedExport, setSavedExport] = useState<SavedExportState | null>(null);
 
   const loadSampleImage = () => {
@@ -54,49 +55,74 @@ export default function ImageConverterTool() {
 
     canvas.toBlob(async (blob) => {
       if (!blob) return;
-      const sampleFile = new File([blob], 'Sample_Image.png', { type: 'image/png' });
-      const info = await loadImageFile(sampleFile);
-      setSourceInfo(info);
-      setOutputName('Sample_Image');
-      setSavedExport(null);
+      try {
+        const sampleFile = new File([blob], 'Sample_Image.png', { type: 'image/png' });
+        const info = await loadImageFile(sampleFile);
+        setSourceInfo(info);
+        setOutputName('Sample_Image');
+        setSavedExport(null);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Could not load sample image.');
+      }
     }, 'image/png');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const info = await loadImageFile(file);
-    setSourceInfo(info);
-    setOutputName(file.name.replace(/\.[^.]+$/, ''));
-    setSavedExport(null);
+    setErrorMessage(null);
+    try {
+      const info = await loadImageFile(file);
+      setSourceInfo(info);
+      setOutputName(file.name.replace(/\.[^.]+$/, ''));
+      setSavedExport(null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not open this image.');
+    }
+    e.target.value = '';
   };
 
   useEffect(() => {
     if (!sourceInfo) return;
     let cancelled = false;
     setSavedExport(null);
-    const run = async () => {
+    const timer = setTimeout(() => {
       const canvas = document.createElement('canvas');
       canvas.width = sourceInfo.width;
       canvas.height = sourceInfo.height;
-      const ctx = canvas.getContext('2d')!;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        setErrorMessage('Could not convert this image on device.');
+        return;
+      }
       if (targetFormat === 'image/jpeg' || targetFormat === 'image/bmp') {
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
       ctx.drawImage(sourceInfo.img, 0, 0);
-      const blob = await canvasToBlobWithFormat(canvas, targetFormat, quality / 100);
-      if (cancelled) return;
-      setConvertedBlob(blob);
-      const nextUrl = URL.createObjectURL(blob);
-      setPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return nextUrl;
-      });
-    };
-    run();
+      canvasToBlobWithFormat(canvas, targetFormat, quality / 100)
+        .then((blob) => {
+          canvas.width = 0;
+          canvas.height = 0;
+          if (cancelled) return;
+          setConvertedBlob(blob);
+          const nextUrl = URL.createObjectURL(blob);
+          setPreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return nextUrl;
+          });
+        })
+        .catch((err) => {
+          canvas.width = 0;
+          canvas.height = 0;
+          if (!cancelled) {
+            setErrorMessage(err instanceof Error ? err.message : 'Could not convert image.');
+          }
+        });
+    }, 120);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [sourceInfo, targetFormat, quality]);
 
@@ -125,6 +151,11 @@ export default function ImageConverterTool() {
 
   return (
     <div className="space-y-4">
+      {errorMessage && (
+        <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-bold text-rose-600 dark:text-rose-400">
+          {errorMessage}
+        </div>
+      )}
       <div className="bg-white dark:bg-[#141720] rounded-[26px] p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-100/90 dark:border-slate-800/80 space-y-3">
         <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 hover:border-[#F43F5E] transition-colors cursor-pointer bg-slate-50/50 dark:bg-[#0B0D12]/50 text-center">
           <Upload className="w-6 h-6 text-[#F43F5E] mb-2" />
