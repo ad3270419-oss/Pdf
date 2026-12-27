@@ -86,6 +86,7 @@ export default function ImageToPdfTool() {
 
   const [finishedPdf, setFinishedPdf] = useState<FinishedPdf | null>(null);
   const [previewPageIndex, setPreviewPageIndex] = useState<number>(0);
+  const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
 
   const itemsRef = useRef<QueuedImage[]>([]);
   itemsRef.current = items;
@@ -177,6 +178,12 @@ export default function ImageToPdfTool() {
 
   const removeItem = (id: string) => {
     hapticTap();
+    setBrokenIds((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setItems((prev) => {
       const found = prev.find((i) => i.id === id);
       if (found) URL.revokeObjectURL(found.previewUrl);
@@ -225,7 +232,7 @@ export default function ImageToPdfTool() {
         const previewFile = new File([blob], savedFilename, { type: 'application/pdf' });
         const rendered = await renderPdfPagesToImages(previewFile, {
           format: 'jpeg',
-          scale: 1.0,
+          scale: 0.85,
           quality: 0.78,
         });
         previewUrls = rendered.pages.map((p) => URL.createObjectURL(p.blob));
@@ -535,11 +542,22 @@ export default function ImageToPdfTool() {
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {items.map((item, idx) => (
                 <div key={item.id} className="py-2.5 flex items-center gap-3">
-                  <img
-                    src={item.previewUrl}
-                    alt={item.file.name}
-                    className="w-12 h-14 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 shrink-0"
-                  />
+                  {brokenIds[item.id] ? (
+                    <div className="w-12 h-14 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center text-rose-500 shrink-0">
+                      <AlertCircle className="w-5 h-5" />
+                    </div>
+                  ) : (
+                    <img
+                      src={item.previewUrl}
+                      alt={item.file.name}
+                      decoding="async"
+                      loading="lazy"
+                      onError={() =>
+                        setBrokenIds((prev) => ({ ...prev, [item.id]: true }))
+                      }
+                      className="w-12 h-14 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 shrink-0"
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="text-[10px] font-extrabold text-[#F43F5E] uppercase tracking-wider">
                       Page {idx + 1}
@@ -549,6 +567,11 @@ export default function ImageToPdfTool() {
                     </div>
                     <div className="text-[11px] font-mono text-slate-400 tabular-nums">
                       {formatBytes(item.file.size)}
+                      {brokenIds[item.id] && (
+                        <span className="ml-1.5 font-sans font-bold text-rose-500">
+                          • Preview failed
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">

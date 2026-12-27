@@ -312,52 +312,193 @@ const IMAGE_QUALITY_PRESETS: Record<ImageToPdfQuality, { maxSide: number; jpegQu
   high: { maxSide: 2600, jpegQuality: 0.92 },
 };
 
-async function loadHtmlImage(file: File): Promise<HTMLImageElement> {
-  const objectUrl = URL.createObjectURL(file);
+type EncodedPageImage =
+  | { kind: 'jpg'; bytes: ArrayBuffer }
+  | { kind: 'png'; bytes: ArrayBuffer };
+
+function hasMagicBytes(bytes: Uint8Array, signature: number[]): boolean {
+  if (bytes.byteLength < signature.length) return false;
+  for (let i = 0; i < signature.length; i++) {
+    if (bytes[i] !== signature[i]) return false;
+  }
+  return true;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error(`Could not read image: ${file.name}`));
+      }
+    };
+    reader.onerror = () => reject(new Error(`Could not read image: ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageFromSrc(src: string, filename: string): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error(`Could not read image: ${filename}`));
+    el.src = src;
+  });
+}
+
+async function drawSourceToJpgBytes(
+  source: CanvasImageSource,
+  rawW: number,
+  rawH: number,
+  maxSide: number,
+  jpegQuality: number
+): Promise<ArrayBuffer> {
+  const longest = Math.max(rawW, rawH);
+  const scale = longest > maxSide ? maxSide / longest : 1;
+  const canvasW = Math.max(1, Math.round(rawW * scale));
+  const canvasH = Math.max(1, Math.round(rawH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvasW;
+  canvas.height = canvasH;
   try {
-    return await new Promise<HTMLImageElement>((res, rej) => {
-      const el = new Image();
-      el.onload = () => res(el);
-      el.onerror = () => rej(new Error(`Could not read image: ${file.name}`));
-      el.src = objectUrl;
-    });
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Could not initialize canvas for image conversion.');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    ctx.drawImage(source, 0, 0, canvasW, canvasH);
+
+    const jpgBlob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Could not process image.'))),
+        'image/jpeg',
+        jpegQuality
+      )
+    );
+    return await jpgBlob.arrayBuffer();
   } finally {
-    URL.revokeObjectURL(objectUrl);
+    canvas.width = 0;
+    canvas.height = 0;
   }
 }
 
-async function compileImagesWithSettings(
-  loaded: HTMLImageElement[],
+async function encodeSingleFileForPdf(
+  file: File,
+  maxSide: number,
+  jpegQuality: number
+): Promise<EncodedPageImage> {
+  if (file.size === 0) {
+    throw new Error(`"${file.name}" is empty (0 bytes). Try removing it or picking it again.`);
+  }
+
+  // 1. Prefer createImageBitmap (faster, EXIF-aware, explicit .close() frees Android RAM immediately)
+  if (typeof createImageBitmap === 'function') {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
+      const bytes = await drawSourceToJpgBytes(
+        bitmap,
+        bitmap.width,
+        bitmap.height,
+        maxSide,
+        jpegQuality
+      );
+      return { kind: 'jpg', bytes };
+    } catch {
+      // Fall through to HTMLImageElement decoders
+    } finally {
+      if (bitmap) {
+        try {
+          bitmap.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: HTMLImageElement with object URL kept alive until AFTER drawImage finishes
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageFromSrc(objectUrl, file.name);
+    const bytes = await drawSourceToJpgBytes(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      maxSide,
+      jpegQuality
+    );
+    return { kind: 'jpg', bytes };
+  } catch {
+    // Fall through to Data URL fallback
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  // 3. Fallback: FileReader Data URL (bypasses flaky Android content:// blob URLs)
+  try {
+    const dataUrl = await readFileAsDataUrl(file);
+    const img = await loadImageFromSrc(dataUrl, file.name);
+    const bytes = await drawSourceToJpgBytes(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      maxSide,
+      jpegQuality
+    );
+    return { kind: 'jpg', bytes };
+  } catch {
+    // Fall through to raw byte rescue
+  }
+
+  // 4. Last-resort rescue: embed raw JPEG/PNG bytes directly if the browser decoder refused it
+  try {
+    const rawBuffer = await file.arrayBuffer();
+    const header = new Uint8Array(rawBuffer, 0, Math.min(8, rawBuffer.byteLength));
+    if (hasMagicBytes(header, [0xff, 0xd8, 0xff])) {
+      return { kind: 'jpg', bytes: rawBuffer };
+    }
+    if (hasMagicBytes(header, [0x89, 0x50, 0x4e, 0x47])) {
+      return { kind: 'png', bytes: rawBuffer };
+    }
+  } catch {
+    // Fall through to clear user error
+  }
+
+  throw new Error(
+    `Could not read "${file.name}". It may be damaged, unsupported (like HEIC), or moved from storage. Try removing it or picking it again.`
+  );
+}
+
+async function compileFilesWithSettings(
+  files: File[],
   maxSide: number,
   jpegQuality: number,
-  pageSize: ImageToPdfPageSize
+  pageSize: ImageToPdfPageSize,
+  onProgress?: (current: number, total: number) => void
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
 
-  for (const img of loaded) {
-    const rawW = img.naturalWidth || img.width;
-    const rawH = img.naturalHeight || img.height;
-    const longest = Math.max(rawW, rawH);
-    const scale = longest > maxSide ? maxSide / longest : 1;
-    const canvasW = Math.max(1, Math.round(rawW * scale));
-    const canvasH = Math.max(1, Math.round(rawH * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = canvasW;
-    canvas.height = canvasH;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvasW, canvasH);
-    ctx.drawImage(img, 0, 0, canvasW, canvasH);
-
-    const jpgBlob = await new Promise<Blob>((res, rej) =>
-      canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not process image.'))), 'image/jpeg', jpegQuality)
-    );
-    const jpgBytes = await jpgBlob.arrayBuffer();
-    canvas.width = 0;
-    canvas.height = 0;
-
-    const embedded = await pdfDoc.embedJpg(jpgBytes);
+  for (let i = 0; i < files.length; i++) {
+    onProgress?.(i + 1, files.length);
+    const encoded = await encodeSingleFileForPdf(files[i], maxSide, jpegQuality);
+    let embedded;
+    try {
+      embedded =
+        encoded.kind === 'png'
+          ? await pdfDoc.embedPng(encoded.bytes)
+          : await pdfDoc.embedJpg(encoded.bytes);
+    } catch {
+      throw new Error(
+        `Could not read "${files[i].name}". It may be damaged or use an unsupported image format. Try removing it or picking it again.`
+      );
+    }
 
     if (pageSize === 'fit') {
       const page = pdfDoc.addPage([embedded.width, embedded.height]);
@@ -386,6 +527,11 @@ async function compileImagesWithSettings(
         height: drawH,
       });
     }
+
+    // Yield briefly between pages so progress updates paint and Android WebView can reclaim memory
+    if (i < files.length - 1) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
   }
 
   return await pdfDoc.save({ useObjectStreams: true });
@@ -400,14 +546,14 @@ export async function buildImagesToPdf(
   const targetBytes =
     options.targetMaxKb && options.targetMaxKb > 0 ? options.targetMaxKb * 1024 : null;
 
-  const loaded: HTMLImageElement[] = [];
-  for (let i = 0; i < files.length; i++) {
-    options.onProgress?.(i + 1, files.length);
-    loaded.push(await loadHtmlImage(files[i]));
-  }
-
-  let { maxSide, jpegQuality } = IMAGE_QUALITY_PRESETS[qualityPreset];
-  let bestBytes = await compileImagesWithSettings(loaded, maxSide, jpegQuality, pageSize);
+  const { maxSide, jpegQuality } = IMAGE_QUALITY_PRESETS[qualityPreset];
+  let bestBytes = await compileFilesWithSettings(
+    files,
+    maxSide,
+    jpegQuality,
+    pageSize,
+    options.onProgress
+  );
 
   if (!targetBytes || bestBytes.byteLength <= targetBytes) {
     return { bytes: bestBytes, reachedTarget: true };
@@ -422,11 +568,12 @@ export async function buildImagesToPdf(
   ];
 
   for (const step of attempts) {
-    const candidate = await compileImagesWithSettings(
-      loaded,
+    const candidate = await compileFilesWithSettings(
+      files,
       step.maxSide,
       step.jpegQuality,
-      pageSize
+      pageSize,
+      options.onProgress
     );
     if (candidate.byteLength < bestBytes.byteLength) {
       bestBytes = candidate;
